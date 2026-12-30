@@ -1,0 +1,964 @@
+/* ============================================================================
+   Modern Approval Policy UI Styles (Oracle APEX 21.2 - Pages 106 & 108)
+   Upload to: Shared Components -> Static Application Files
+   Reference: #APP_FILES#approval_policy.css  (or paste in Page -> CSS -> Inline)
+   All rules are strictly scoped under #df-ap-root to avoid Universal Theme clashes.
+   ============================================================================ */
+
+#df-ap-root {
+  --ap-bg: #f8fafc;
+  --ap-surface: #ffffff;
+  --ap-surface-2: #f1f5f9;
+  --ap-border: #e2e8f0;
+  --ap-border-strong: #cbd5e1;
+  --ap-text: #0f172a;
+  --ap-muted: #64748b;
+  --ap-primary: #2563eb;
+  --ap-primary-hover: #1d4ed8;
+  --ap-primary-soft: #eff6ff;
+  --ap-emerald: #059669;
+  --ap-emerald-soft: #ecfdf5;
+  --ap-amber: #d97706;
+  --ap-amber-soft: #fffbeb;
+  --ap-rose: #dc2626;
+  --ap-rose-soft: #fef2f2;
+  --ap-indigo: #4f46e5;
+  --ap-indigo-soft: #eef2ff;
+  --ap-radius: 14px;
+  --ap-radius-sm: 9px;
+  --ap-shadow: 0 1px 3px rgba(15, 23, 42, .06), 0 6px 20px rgba(15, 23, 42, .04);
+  --ap-shadow-lg: 0 10px 30px rgba(15, 23, 42, .09);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  color: var(--ap-text);
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+#df-ap-root *,
+#df-ap-root *::before,
+#df-ap-root *::after {
+  box-sizing: border-box;
+}
+
+#df-ap-root a {
+  text-decoration: none;
+}
+
+/* Header & Buttons */
+#df-ap-root .ap-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+  padding: 20px 24px;
+  background: linear-gradient(135deg, #ffffff 0%, #f8faff 100%);
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-radius);
+  box-shadow: var(--ap-shadow);
+}
+
+#df-ap-root .ap-header-sticky {
+  position: sticky;
+  top: 48px;
+  z-index: 40;
+  backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, .94);
+}
+
+#df-ap-root .ap-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#df-ap-root .ap-breadcrumb {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ap-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#df-ap-root .ap-breadcrumb a {
+  color: var(--ap-primary);
+}
+
+#df-ap-root .ap-breadcrumb a:hover {
+  text-decoration: underline;
+}
+
+#df-ap-root .ap-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+#df-ap-root .ap-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  color: var(--ap-text);
+}
+
+#df-ap-root .ap-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ap-muted);
+}
+
+#df-ap-root .ap-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+#df-ap-root .ap-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 15px;
+  border-radius: var(--ap-radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--ap-border-strong);
+  background: var(--ap-surface);
+  color: var(--ap-text);
+  transition: all .15s ease;
+  white-space: nowrap;
+}
+
+#df-ap-root .ap-btn:hover {
+  background: var(--ap-surface-2);
+  border-color: #94a3b8;
+}
+
+#df-ap-root .ap-btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+#df-ap-root .ap-btn-primary {
+  background: var(--ap-primary);
+  border-color: var(--ap-primary);
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, .25);
+}
+
+#df-ap-root .ap-btn-primary:hover {
+  background: var(--ap-primary-hover);
+  border-color: var(--ap-primary-hover);
+  color: #ffffff;
+}
+
+#df-ap-root .ap-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ap-muted);
+}
+
+#df-ap-root .ap-btn-ghost:hover {
+  background: var(--ap-surface-2);
+  color: var(--ap-text);
+}
+
+#df-ap-root .ap-btn-sm {
+  height: 31px;
+  padding: 0 11px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+#df-ap-root .ap-btn-icon {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+}
+
+#df-ap-root .ap-btn-danger-soft {
+  background: var(--ap-rose-soft);
+  border-color: #fecaca;
+  color: var(--ap-rose);
+}
+
+#df-ap-root .ap-btn-danger-soft:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+}
+
+#df-ap-root .ap-btn-emerald-soft {
+  background: var(--ap-emerald-soft);
+  border-color: #a7f3d0;
+  color: var(--ap-emerald);
+}
+
+#df-ap-root .ap-btn-emerald-soft:hover {
+  background: #d1fae5;
+}
+
+/* Badges & Pills */
+#df-ap-root .ap-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+#df-ap-root .ap-badge-cumulative {
+  background: var(--ap-emerald-soft);
+  color: var(--ap-emerald);
+  border: 1px solid #a7f3d0;
+}
+
+#df-ap-root .ap-badge-current {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+#df-ap-root .ap-badge-inactive {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+#df-ap-root .ap-badge-future {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+#df-ap-root .ap-badge-expired {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+#df-ap-root .ap-badge-indigo {
+  background: var(--ap-indigo-soft);
+  color: var(--ap-indigo);
+}
+
+#df-ap-root .ap-badge-slate {
+  background: var(--ap-surface-2);
+  color: #334155;
+  text-transform: none;
+  font-weight: 600;
+}
+
+/* KPI Strip (Page 106) */
+#df-ap-root .ap-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+#df-ap-root .ap-kpi {
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-radius);
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-shadow: var(--ap-shadow);
+}
+
+#df-ap-root .ap-kpi-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ap-muted);
+}
+
+#df-ap-root .ap-kpi-val {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -.03em;
+  margin-top: 2px;
+}
+
+#df-ap-root .ap-kpi-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+}
+
+/* Filter Toolbar (Page 106) */
+#df-ap-root .ap-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-radius);
+  box-shadow: var(--ap-shadow);
+}
+
+#df-ap-root .ap-toolbar-left,
+#df-ap-root .ap-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+#df-ap-root .ap-search-box {
+  position: relative;
+  min-width: 240px;
+  flex: 1;
+}
+
+#df-ap-root .ap-search-box .fa {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ap-muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+#df-ap-root .ap-input,
+#df-ap-root .ap-select {
+  width: 100%;
+  height: 37px;
+  padding: 0 11px;
+  border-radius: var(--ap-radius-sm);
+  border: 1px solid var(--ap-border-strong);
+  background: var(--ap-surface);
+  color: var(--ap-text);
+  font-size: 13px;
+  transition: border-color .15s, box-shadow .15s;
+}
+
+#df-ap-root .ap-search-box .ap-input {
+  padding-left: 33px;
+}
+
+#df-ap-root .ap-input:focus,
+#df-ap-root .ap-select:focus {
+  outline: none;
+  border-color: var(--ap-primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, .14);
+}
+
+#df-ap-root .ap-input-sm,
+#df-ap-root .ap-select-sm {
+  height: 33px;
+  font-size: 12.5px;
+  padding: 0 9px;
+  border-radius: 7px;
+}
+
+#df-ap-root .ap-pills {
+  display: inline-flex;
+  background: var(--ap-surface-2);
+  padding: 3px;
+  border-radius: 9px;
+  gap: 2px;
+}
+
+#df-ap-root .ap-pill-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ap-muted);
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#df-ap-root .ap-pill-btn.active {
+  background: var(--ap-surface);
+  color: var(--ap-text);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .09);
+}
+
+/* Policy Cards & Table (Page 106) */
+#df-ap-root .ap-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+#df-ap-root .ap-policy-card {
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-radius);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: var(--ap-shadow);
+  transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease;
+}
+
+#df-ap-root .ap-policy-card:hover {
+  transform: translateY(-2px);
+  border-color: #bfdbfe;
+  box-shadow: var(--ap-shadow-lg);
+}
+
+#df-ap-root .ap-policy-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#df-ap-root .ap-policy-name {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ap-text);
+  display: block;
+  margin-top: 6px;
+}
+
+#df-ap-root .ap-policy-name:hover {
+  color: var(--ap-primary);
+}
+
+#df-ap-root .ap-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ap-muted);
+}
+
+#df-ap-root .ap-ladder-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 11px 12px;
+  background: var(--ap-bg);
+  border: 1px dashed var(--ap-border-strong);
+  border-radius: 10px;
+}
+
+#df-ap-root .ap-ladder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-border);
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ap-text);
+}
+
+#df-ap-root .ap-ladder-chip .ap-chip-limit {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ap-emerald);
+  background: var(--ap-emerald-soft);
+  padding: 1px 6px;
+  border-radius: 6px;
+}
+
+#df-ap-root .ap-ladder-arrow {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+#df-ap-root .ap-policy-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ap-border);
+  font-size: 12px;
+  color: var(--ap-muted);
+}
+
+#df-ap-root .ap-table-wrap {
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-radius);
+  overflow-x: auto;
+  box-shadow: var(--ap-shadow);
+}
+
+#df-ap-root .ap-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+#df-ap-root .ap-table th {
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--ap-muted);
+  background: var(--ap-bg);
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--ap-border);
+  white-space: nowrap;
+}
+
+#df-ap-root .ap-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--ap-border);
+  vertical-align: middle;
+}
+
+#df-ap-root .ap-table tr:last-child td {
+  border-bottom: 0;
+}
+
+#df-ap-root .ap-table tr:hover td {
+  background: #f8faff;
+}
+
+/* Editor Studio Layout (Page 108) */
+#df-ap-root .ap-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(320px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+#df-ap-root .ap-col-main,
+#df-ap-root .ap-col-side {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+#df-ap-root .ap-col-side {
+  position: sticky;
+  top: 142px;
+}
+
+#df-ap-root .ap-card {
+  background: var(--ap-surface);
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-radius);
+  box-shadow: var(--ap-shadow);
+  overflow: hidden;
+}
+
+#df-ap-root .ap-card-hd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--ap-border);
+  background: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
+}
+
+#df-ap-root .ap-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#df-ap-root .ap-card-title .fa {
+  color: var(--ap-primary);
+}
+
+#df-ap-root .ap-card-bd {
+  padding: 18px 20px;
+}
+
+#df-ap-root .ap-form-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 14px;
+}
+
+#df-ap-root .ap-span-12 { grid-column: span 12; }
+#df-ap-root .ap-span-8  { grid-column: span 8; }
+#df-ap-root .ap-span-6  { grid-column: span 6; }
+#df-ap-root .ap-span-4  { grid-column: span 4; }
+#df-ap-root .ap-span-3  { grid-column: span 3; }
+
+#df-ap-root .ap-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#df-ap-root .ap-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#df-ap-root .ap-req {
+  color: var(--ap-rose);
+}
+
+#df-ap-root .ap-help {
+  font-size: 11.5px;
+  color: var(--ap-muted);
+}
+
+/* Toggle Switch */
+#df-ap-root .ap-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#df-ap-root .ap-switch input {
+  display: none;
+}
+
+#df-ap-root .ap-switch-track {
+  width: 40px;
+  height: 22px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  position: relative;
+  transition: background .18s ease;
+  flex-shrink: 0;
+}
+
+#df-ap-root .ap-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+  transition: transform .18s ease;
+}
+
+#df-ap-root .ap-switch input:checked + .ap-switch-track {
+  background: var(--ap-emerald);
+}
+
+#df-ap-root .ap-switch input:checked + .ap-switch-track::after {
+  transform: translateX(18px);
+}
+
+/* Fixed Steps Banner & Specificity Bar */
+#df-ap-root .ap-fixed-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+}
+
+#df-ap-root .ap-fixed-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: #0369a1;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#df-ap-root .ap-spec-bar {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--ap-bg);
+  border: 1px solid var(--ap-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#df-ap-root .ap-spec-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#df-ap-root .ap-spec-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ap-border);
+  background: var(--ap-surface);
+  color: var(--ap-muted);
+}
+
+#df-ap-root .ap-spec-chip.on {
+  background: var(--ap-indigo-soft);
+  border-color: #c7d2fe;
+  color: var(--ap-indigo);
+}
+
+/* Ladder Step Builder */
+#df-ap-root .ap-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#df-ap-root .ap-step-row {
+  border: 1px solid var(--ap-border);
+  border-radius: 11px;
+  padding: 13px 14px;
+  background: #ffffff;
+  transition: border-color .15s, box-shadow .15s;
+}
+
+#df-ap-root .ap-step-row:hover {
+  border-color: #93c5fd;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, .07);
+}
+
+#df-ap-root .ap-step-row.inactive {
+  opacity: .65;
+  background: #f8fafc;
+}
+
+#df-ap-root .ap-step-top {
+  display: grid;
+  grid-template-columns: 76px minmax(150px, 1.4fr) 155px minmax(170px, 1.4fr) 125px 155px auto;
+  gap: 9px;
+  align-items: end;
+}
+
+#df-ap-root .ap-step-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--ap-border);
+}
+
+#df-ap-root .ap-step-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+#df-ap-root .ap-flag-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+}
+
+#df-ap-root .ap-auto-actor {
+  height: 33px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--ap-surface-2);
+  border: 1px dashed var(--ap-border-strong);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ap-muted);
+}
+
+/* Employee Live Picker */
+#df-ap-root .ap-emp-picker {
+  position: relative;
+}
+
+#df-ap-root .ap-emp-results {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 36px;
+  z-index: 60;
+  background: #ffffff;
+  border: 1px solid var(--ap-border-strong);
+  border-radius: 9px;
+  box-shadow: var(--ap-shadow-lg);
+  max-height: 210px;
+  overflow-y: auto;
+  display: none;
+}
+
+#df-ap-root .ap-emp-results.open {
+  display: block;
+}
+
+#df-ap-root .ap-emp-opt {
+  padding: 7px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  border-bottom: 1px solid #f1f5f9;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#df-ap-root .ap-emp-opt:hover {
+  background: var(--ap-primary-soft);
+  color: var(--ap-primary);
+}
+
+/* Live Route Simulator */
+#df-ap-root .ap-sim-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+#df-ap-root .ap-preset-btn {
+  border: 1px solid var(--ap-border);
+  background: var(--ap-bg);
+  color: #334155;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#df-ap-root .ap-preset-btn:hover,
+#df-ap-root .ap-preset-btn.active {
+  background: var(--ap-primary-soft);
+  border-color: #93c5fd;
+  color: var(--ap-primary);
+}
+
+#df-ap-root .ap-timeline {
+  position: relative;
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#df-ap-root .ap-tl-item {
+  position: relative;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ap-border);
+  background: #ffffff;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+#df-ap-root .ap-tl-item.fixed    { border-left: 4px solid #0284c7; background: #f8fcff; }
+#df-ap-root .ap-tl-item.included { border-left: 4px solid var(--ap-emerald); background: #f7fefb; }
+#df-ap-root .ap-tl-item.cutoff   { border-left: 4px solid var(--ap-emerald); background: #ecfdf5; border-color: #6ee7b7; }
+#df-ap-root .ap-tl-item.skipped  { border-left: 4px solid #cbd5e1; background: #f8fafc; opacity: .55; }
+
+#df-ap-root .ap-tl-step {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ap-text);
+}
+
+#df-ap-root .ap-tl-sub {
+  font-size: 11.5px;
+  color: var(--ap-muted);
+  margin-top: 2px;
+}
+
+/* Alerts & Empty States */
+#df-ap-root .ap-alert {
+  padding: 12px 15px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  display: none;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+#df-ap-root .ap-alert.show { display: flex; }
+#df-ap-root .ap-alert-err  { background: var(--ap-rose-soft); border: 1px solid #fecaca; color: #991b1b; }
+#df-ap-root .ap-alert-ok   { background: var(--ap-emerald-soft); border: 1px solid #a7f3d0; color: #065f46; }
+#df-ap-root .ap-alert-warn { background: var(--ap-amber-soft); border: 1px solid #fde68a; color: #92400e; }
+
+#df-ap-root .ap-empty {
+  text-align: center;
+  padding: 44px 20px;
+  background: var(--ap-surface);
+  border: 1px dashed var(--ap-border-strong);
+  border-radius: var(--ap-radius);
+}
+
+#df-ap-root .ap-empty h3 {
+  margin: 10px 0 6px;
+  font-size: 17px;
+}
+
+#df-ap-root .ap-empty p {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--ap-muted);
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1180px) {
+  #df-ap-root .ap-studio { grid-template-columns: 1fr; }
+  #df-ap-root .ap-col-side { position: static; }
+  #df-ap-root .ap-step-top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 860px) {
+  #df-ap-root .ap-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #df-ap-root .ap-card-grid { grid-template-columns: 1fr; }
+  #df-ap-root .ap-span-8,
+  #df-ap-root .ap-span-6,
+  #df-ap-root .ap-span-4,
+  #df-ap-root .ap-span-3 {
+    grid-column: span 12;
+  }
+}
