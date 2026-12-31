@@ -50,7 +50,12 @@ create or replace package pkg_df_document authid definer as
         p_created_by   in varchar2,
         p_change_reason in varchar2 default null);
 
-    function generate_document_no(p_type_id in number) return varchar2;
+    function generate_document_no(
+        p_type_id       in number,
+        p_company_id    in number default null,
+        p_location_id   in number default null,
+        p_company_code  in varchar2 default null,
+        p_location_code in varchar2 default null) return varchar2;
 end pkg_df_document;
 /
 
@@ -146,8 +151,11 @@ create or replace package body pkg_df_document as
         p_body_clob     in clob,
         p_total_amount  in number,
         p_lock_version  in number) is
+        l_status df_document.current_status%type;
     begin
         assert_editable(p_document_id, p_emp_id);
+        select current_status into l_status
+          from df_document where document_id = p_document_id;
         update df_document
            set subject = trim(p_subject), body_clob = p_body_clob,
                total_amount = p_total_amount
@@ -157,7 +165,7 @@ create or replace package body pkg_df_document as
             raise_application_error(-20015, 'Document was changed by another user. Reload and retry.');
         end if;
         pkg_df_history.log_action(p_document_id, 'UPDATED', p_emp_id,
-            p_from_status => 'DRAFT', p_to_status => 'DRAFT');
+            p_from_status => l_status, p_to_status => l_status);
     end update_draft;
 
     procedure save_purchase(
@@ -232,21 +240,111 @@ create or replace package body pkg_df_document as
         raise_application_error(-20018, 'This document version already has a snapshot.');
     end create_version;
 
-    function generate_document_no(p_type_id in number) return varchar2 is
+    function generate_document_no(
+        p_type_id       in number,
+        p_company_id    in number default null,
+        p_location_id   in number default null,
+        p_company_code  in varchar2 default null,
+        p_location_code in varchar2 default null) return varchar2 is
+        l_format_id    df_number_format.number_format_id%type;
         l_prefix       df_number_format.prefix%type;
         l_reset_type   df_number_format.reset_type%type;
         l_mask         df_number_format.format_mask%type;
         l_width        df_number_format.sequence_width%type;
         l_last_period  df_number_format.last_period%type;
+        l_comp_code    df_number_format.company_code%type;
+        l_loc_code     df_number_format.location_code%type;
+        l_active_yn    df_number_format.active_yn%type;
+        l_comp_token   varchar2(40);
+        l_loc_token    varchar2(40);
         l_period       varchar2(12);
         l_next         number;
         l_result       varchar2(200);
+        l_tpl_id       number;
     begin
-        select prefix, reset_type, format_mask, sequence_width, last_period, last_number
-          into l_prefix, l_reset_type, l_mask, l_width, l_last_period, l_next
-          from df_number_format
-         where type_id = p_type_id and active_yn = 'Y'
-         for update;
+        -- Try exact (type_id, company_id, location_id) counter first.
+        begin
+            select number_format_id, prefix, reset_type, format_mask,
+                   sequence_width, last_period, last_number,
+                   company_code, location_code, active_yn
+              into l_format_id, l_prefix, l_reset_type, l_mask,
+                   l_width, l_last_period, l_next,
+                   l_comp_code, l_loc_code, l_active_yn
+              from df_number_format
+             where type_id = p_type_id
+               and nvl(company_id, -1) = nvl(p_company_id, -1)
+               and nvl(location_id, -1) = nvl(p_location_id, -1)
+             for update;
+            if l_active_yn <> 'Y' then
+                raise_application_error(-20019,
+                    'Number format for document type ' || p_type_id ||
+                    ', company ' || nvl(to_char(p_company_id), 'ALL') ||
+                    ', location ' || nvl(to_char(p_location_id), 'ALL') || ' is inactive.');
+            end if;
+        exception
+            when no_data_found then
+                -- Lock closest active template row to avoid duplicate-creation race,
+                -- then auto-provision an independent counter for this Company + Location.
+                select number_format_id
+                  into l_tpl_id
+                  from (
+                        select number_format_id,
+                               (case when company_id is not null then 2 else 0 end +
+                                case when location_id is not null then 1 else 0 end) spec
+                          from df_number_format
+                         where type_id = p_type_id
+                           and active_yn = 'Y'
+                           and (company_id is null or company_id = p_company_id)
+                           and (location_id is null or location_id = p_location_id)
+                         order by spec desc, number_format_id
+                       )
+                 where rownum = 1;
+
+                select prefix, reset_type, format_mask, sequence_width
+                  into l_prefix, l_reset_type, l_mask, l_width
+                  from df_number_format
+                 where number_format_id = l_tpl_id
+                 for update;
+
+                -- Re-check exact scope after taking template lock.
+                begin
+                    select number_format_id, prefix, reset_type, format_mask,
+                           sequence_width, last_period, last_number,
+                           company_code, location_code
+                      into l_format_id, l_prefix, l_reset_type, l_mask,
+                           l_width, l_last_period, l_next,
+                           l_comp_code, l_loc_code
+                      from df_number_format
+                     where type_id = p_type_id
+                       and nvl(company_id, -1) = nvl(p_company_id, -1)
+                       and nvl(location_id, -1) = nvl(p_location_id, -1)
+                       and active_yn = 'Y'
+                     for update;
+                exception
+                    when no_data_found then
+                        -- Ensure scoped counters include company/location tokens so
+                        -- separate Company+Location serials never collide on DF_DOCUMENT_U1.
+                        if (p_company_id is not null or p_location_id is not null)
+                           and instr(l_mask, '{COMP}') = 0
+                           and instr(l_mask, '{LOC}') = 0 then
+                            l_mask := '{PREFIX}-{COMP}-{LOC}-{YYYYMM}/{SEQ}';
+                        end if;
+
+                        insert into df_number_format(
+                            type_id, company_id, company_code, location_id, location_code,
+                            prefix, reset_type, format_mask, sequence_width,
+                            last_period, last_number, active_yn)
+                        values (
+                            p_type_id, p_company_id, upper(trim(p_company_code)),
+                            p_location_id, upper(trim(p_location_code)),
+                            l_prefix, l_reset_type, l_mask, l_width,
+                            null, 0, 'Y')
+                        returning number_format_id, last_period, last_number,
+                                  company_code, location_code
+                             into l_format_id, l_last_period, l_next,
+                                  l_comp_code, l_loc_code;
+                end;
+        end;
 
         l_period := case l_reset_type
             when 'MONTHLY' then to_char(sysdate, 'YYYYMM')
@@ -259,13 +357,29 @@ create or replace package body pkg_df_document as
         end if;
 
         update df_number_format
-           set last_period = l_period, last_number = l_next
-         where type_id = p_type_id;
+           set last_period = l_period,
+               last_number = l_next,
+               company_code = nvl(company_code, upper(trim(p_company_code))),
+               location_code = nvl(location_code, upper(trim(p_location_code)))
+         where number_format_id = l_format_id;
+
+        l_comp_token := coalesce(
+            upper(trim(l_comp_code)),
+            upper(trim(p_company_code)),
+            case when p_company_id is not null then 'C' || to_char(p_company_id) end);
+        l_loc_token := coalesce(
+            upper(trim(l_loc_code)),
+            upper(trim(p_location_code)),
+            case when p_location_id is not null then 'L' || to_char(p_location_id) end);
 
         l_result := replace(l_mask, '{PREFIX}', l_prefix);
+        l_result := replace(l_result, '{COMP}', nvl(l_comp_token, ''));
+        l_result := replace(l_result, '{LOC}', nvl(l_loc_token, ''));
         l_result := replace(l_result, '{YYYYMM}', to_char(sysdate, 'YYYYMM'));
         l_result := replace(l_result, '{YYYY}', to_char(sysdate, 'YYYY'));
         l_result := replace(l_result, '{SEQ}', lpad(l_next, l_width, '0'));
+        l_result := regexp_replace(l_result, '-{2,}', '-');
+        l_result := trim(both '-' from l_result);
         return l_result;
     exception when no_data_found then
         raise_application_error(-20019, 'No active number format for document type ' || p_type_id || '.');
@@ -394,10 +508,11 @@ create or replace package body pkg_df_rule as
     end step_applies;
 
     procedure insert_route(
-        p_document_id number, p_step_no number, p_source_type varchar2,
-        p_source_id number, p_step_name varchar2, p_step_type varchar2,
-        p_action_required varchar2, p_actor_type varchar2, p_actor_id varchar2,
-        p_can_review varchar2, p_can_return varchar2, p_can_reject varchar2) is
+        p_document_id number, p_route_version_no number, p_step_no number,
+        p_source_type varchar2, p_source_id number, p_step_name varchar2,
+        p_step_type varchar2, p_action_required varchar2, p_actor_type varchar2,
+        p_actor_id varchar2, p_can_review varchar2, p_can_return varchar2,
+        p_can_reject varchar2) is
         l_emp_id varchar2(30);
         l_role_id number;
         l_delegated_from varchar2(30);
@@ -411,34 +526,46 @@ create or replace package body pkg_df_rule as
         -- Preserve legacy behavior: creator cannot approve their own document.
         if upper(l_emp_id) = upper(l_creator) then return; end if;
         select count(*) into l_exists from df_document_route
-         where document_id = p_document_id and upper(assigned_emp_id) = upper(l_emp_id);
+         where document_id = p_document_id
+           and route_version_no = p_route_version_no
+           and upper(assigned_emp_id) = upper(l_emp_id);
         if l_exists > 0 then return; end if;
 
         insert into df_document_route(
-            document_id, step_no, source_type, source_id, step_name, step_type,
-            action_required, assigned_emp_id, assigned_role_id, delegated_from_emp_id,
+            document_id, route_version_no, step_no, source_type, source_id,
+            step_name, step_type, action_required, assigned_emp_id,
+            assigned_role_id, delegated_from_emp_id,
             can_review_yn, can_return_yn, can_reject_yn)
-        values (p_document_id, p_step_no, p_source_type, p_source_id, p_step_name,
-            p_step_type, p_action_required, l_emp_id, l_role_id, l_delegated_from,
-            p_can_review, p_can_return, p_can_reject);
+        values (p_document_id, p_route_version_no, p_step_no, p_source_type, p_source_id,
+            p_step_name, p_step_type, p_action_required, l_emp_id, l_role_id,
+            l_delegated_from, p_can_review, p_can_return, p_can_reject);
     end insert_route;
 
     procedure build_route(p_document_id in number, p_workflow_id in number) is
         l_count number;
         l_rule_id number;
         l_amount number;
+        l_version_no number;
     begin
-        select count(*) into l_count from df_document_route where document_id = p_document_id;
+        select nvl(total_amount,0), nvl(version_no, 1)
+          into l_amount, l_version_no
+          from df_document where document_id = p_document_id;
+
+        select count(*) into l_count
+          from df_document_route
+         where document_id = p_document_id
+           and route_version_no = l_version_no;
         if l_count > 0 then
-            raise_application_error(-20021, 'Route snapshot already exists for document ' || p_document_id || '.');
+            raise_application_error(-20021,
+                'Route snapshot already exists for document ' || p_document_id ||
+                ' version ' || l_version_no || '.');
         end if;
-        select nvl(total_amount,0) into l_amount from df_document where document_id = p_document_id;
 
         for s in (select * from df_workflow_step
                    where workflow_id = p_workflow_id and active_yn = 'Y'
                    order by step_no) loop
             if step_applies(s.step_id, p_document_id) = 'Y' then
-                insert_route(p_document_id, s.step_no, 'WORKFLOW_STEP', s.step_id,
+                insert_route(p_document_id, l_version_no, s.step_no, 'WORKFLOW_STEP', s.step_id,
                     s.step_name, s.step_type, s.action_required, s.actor_type, s.actor_id,
                     s.can_review_yn, s.can_return_yn, s.can_reject_yn);
             end if;
@@ -449,14 +576,17 @@ create or replace package body pkg_df_rule as
             for s in (select * from df_approval_rule_step
                        where rule_id = l_rule_id and active_yn = 'Y'
                        order by step_no) loop
-                insert_route(p_document_id, s.step_no, 'APPROVAL_RULE', s.rule_step_id,
+                insert_route(p_document_id, l_version_no, s.step_no, 'APPROVAL_RULE', s.rule_step_id,
                     s.step_name, 'APPROVAL', s.action_required, s.actor_type, s.actor_id,
                     s.can_review_yn, s.can_return_yn, s.can_reject_yn);
                 exit when s.approval_limit is null or l_amount <= s.approval_limit;
             end loop;
         end if;
 
-        select count(*) into l_count from df_document_route where document_id = p_document_id;
+        select count(*) into l_count
+          from df_document_route
+         where document_id = p_document_id
+           and route_version_no = l_version_no;
         if l_count = 0 then
             raise_application_error(-20022, 'Workflow resolved to an empty route. Check actors and conditions.');
         end if;
@@ -465,7 +595,9 @@ create or replace package body pkg_df_rule as
            set is_final_yn = 'Y', step_type = 'FINAL_APPROVAL', action_required = 'APPROVE'
          where route_id = (select route_id from (
                 select route_id from df_document_route
-                 where document_id = p_document_id order by step_no desc) where rownum = 1);
+                 where document_id = p_document_id
+                   and route_version_no = l_version_no
+                 order by step_no desc) where rownum = 1);
     end build_route;
 end pkg_df_rule;
 /

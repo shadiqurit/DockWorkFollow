@@ -77,6 +77,11 @@ create or replace package body pkg_df_workflow as
         l_creator varchar2(30);
         l_status varchar2(20);
         l_type_id number;
+        l_company_id number;
+        l_location_id number;
+        l_company_code varchar2(30);
+        l_location_code varchar2(30);
+        l_version_no number;
         l_purchase_yn varchar2(1);
         l_workflow_id number;
         l_route_id number;
@@ -84,8 +89,12 @@ create or replace package body pkg_df_workflow as
         l_count number;
         l_document_no varchar2(60);
     begin
-        select d.creator_emp_id, d.current_status, d.type_id, dt.is_purchase_yn
-          into l_creator, l_status, l_type_id, l_purchase_yn
+        select d.creator_emp_id, d.current_status, d.type_id,
+               d.company_id, d.location_id, d.company_code, d.location_code,
+               d.version_no, dt.is_purchase_yn
+          into l_creator, l_status, l_type_id,
+               l_company_id, l_location_id, l_company_code, l_location_code,
+               l_version_no, l_purchase_yn
           from df_document d join df_document_type dt on dt.type_id = d.type_id
          where d.document_id = p_document_id
          for update of d.current_status;
@@ -103,7 +112,12 @@ create or replace package body pkg_df_workflow as
         end if;
 
         l_workflow_id := pkg_df_rule.find_workflow(p_document_id);
-        l_document_no := pkg_df_document.generate_document_no(l_type_id);
+        l_document_no := pkg_df_document.generate_document_no(
+            p_type_id => l_type_id,
+            p_company_id => l_company_id,
+            p_location_id => l_location_id,
+            p_company_code => l_company_code,
+            p_location_code => l_location_code);
         update df_document
            set document_no = l_document_no, workflow_id = l_workflow_id,
                current_status = 'SUBMITTED', submitted_at = systimestamp
@@ -113,7 +127,9 @@ create or replace package body pkg_df_workflow as
         pkg_df_rule.build_route(p_document_id, l_workflow_id);
         select route_id, assigned_emp_id into l_route_id, l_assignee
           from (select route_id, assigned_emp_id from df_document_route
-                 where document_id = p_document_id order by step_no)
+                 where document_id = p_document_id
+                   and route_version_no = l_version_no
+                 order by step_no)
          where rownum = 1;
         activate_route(p_document_id, l_route_id, p_emp_id);
         pkg_df_history.log_action(p_document_id, 'SUBMITTED', p_emp_id, l_assignee,
@@ -130,6 +146,7 @@ create or replace package body pkg_df_workflow as
         p_comments varchar2) is
         l_task_id number;
         l_route_id number;
+        l_route_version number;
         l_step_no number;
         l_required varchar2(20);
         l_is_final varchar2(1);
@@ -139,9 +156,10 @@ create or replace package body pkg_df_workflow as
         l_action varchar2(30) := upper(trim(p_action));
         l_expected varchar2(30);
     begin
-        select t.task_id, t.route_id, r.step_no, r.action_required, r.is_final_yn,
-               d.current_status
-          into l_task_id, l_route_id, l_step_no, l_required, l_is_final, l_old_status
+        select t.task_id, t.route_id, r.route_version_no, r.step_no, r.action_required,
+               r.is_final_yn, d.current_status
+          into l_task_id, l_route_id, l_route_version, l_step_no, l_required,
+               l_is_final, l_old_status
           from df_task t
           join df_document_route r on r.route_id = t.route_id
           join df_document d on d.document_id = t.document_id
@@ -184,7 +202,9 @@ create or replace package body pkg_df_workflow as
         begin
             select route_id, assigned_emp_id into l_next_route_id, l_next_emp
               from (select route_id, assigned_emp_id from df_document_route
-                     where document_id = p_document_id and step_no > l_step_no
+                     where document_id = p_document_id
+                       and route_version_no = l_route_version
+                       and step_no > l_step_no
                        and status = 'WAITING' order by step_no)
              where rownum = 1;
         exception when no_data_found then
@@ -231,8 +251,10 @@ create or replace package body pkg_df_workflow as
         p_comments         in varchar2) is
         l_task_id number;
         l_current_route number;
+        l_route_version number;
         l_current_step number;
         l_can_return varchar2(1);
+        l_old_status varchar2(20);
         l_creator varchar2(30);
         l_target_route number;
         l_target_step number;
@@ -242,8 +264,10 @@ create or replace package body pkg_df_workflow as
         if trim(p_comments) is null then
             raise_application_error(-20040, 'Return reason is required.');
         end if;
-        select t.task_id, r.route_id, r.step_no, r.can_return_yn, d.creator_emp_id
-          into l_task_id, l_current_route, l_current_step, l_can_return, l_creator
+        select t.task_id, r.route_id, r.route_version_no, r.step_no,
+               r.can_return_yn, d.current_status, d.creator_emp_id
+          into l_task_id, l_current_route, l_route_version, l_current_step,
+               l_can_return, l_old_status, l_creator
           from df_task t join df_document_route r on r.route_id = t.route_id
           join df_document d on d.document_id = t.document_id
          where t.document_id = p_document_id and t.task_type = 'WORKFLOW'
@@ -264,31 +288,37 @@ create or replace package body pkg_df_workflow as
                    current_assignee_emp_id = l_creator where document_id = p_document_id;
             pkg_df_history.log_action(p_document_id, 'RETURNED', p_emp_id, l_creator,
                 p_route_id => l_current_route, p_task_id => l_task_id,
-                p_from_status => 'IN_PROCESS', p_to_status => 'RETURNED',
+                p_from_status => l_old_status, p_to_status => 'RETURNED',
                 p_comments => p_comments);
             return;
         elsif l_mode = 'PREVIOUS' then
             select route_id, step_no, assigned_emp_id
               into l_target_route, l_target_step, l_target_emp
               from (select route_id, step_no, assigned_emp_id from df_document_route
-                     where document_id = p_document_id and step_no < l_current_step
+                     where document_id = p_document_id
+                       and route_version_no = l_route_version
+                       and step_no < l_current_step
                      order by step_no desc) where rownum = 1;
         elsif l_mode = 'SPECIFIC' then
             select route_id, step_no, assigned_emp_id
               into l_target_route, l_target_step, l_target_emp
               from df_document_route
-             where document_id = p_document_id and route_id = p_return_route_id
+             where document_id = p_document_id
+               and route_version_no = l_route_version
+               and route_id = p_return_route_id
                and step_no < l_current_step;
         else
             raise_application_error(-20042, 'Return mode must be PREVIOUS, CREATOR, or SPECIFIC.');
         end if;
 
         update df_document_route set status = 'WAITING', started_at = null, completed_at = null
-         where document_id = p_document_id and step_no >= l_target_step;
+         where document_id = p_document_id
+           and route_version_no = l_route_version
+           and step_no >= l_target_step;
         activate_route(p_document_id, l_target_route, p_emp_id, 'RETURNED');
         pkg_df_history.log_action(p_document_id, 'RETURNED', p_emp_id, l_target_emp,
             p_route_id => l_current_route, p_task_id => l_task_id,
-            p_from_status => 'IN_PROCESS', p_to_status => 'RETURNED',
+            p_from_status => l_old_status, p_to_status => 'RETURNED',
             p_comments => p_comments);
     exception when no_data_found then
         raise_application_error(-20043, 'No valid pending task or earlier return target was found.');
@@ -301,27 +331,45 @@ create or replace package body pkg_df_workflow as
         l_creator varchar2(30);
         l_status varchar2(20);
         l_current_route number;
+        l_new_version number;
+        l_workflow_id number;
         l_first_route number;
         l_first_emp varchar2(30);
     begin
         if trim(p_comments) is null then
             raise_application_error(-20044, 'Resubmission change reason is required.');
         end if;
-        select creator_emp_id, current_status, current_route_id
-          into l_creator, l_status, l_current_route
+        select creator_emp_id, current_status, current_route_id, version_no + 1
+          into l_creator, l_status, l_current_route, l_new_version
           from df_document where document_id = p_document_id for update;
         if upper(l_creator) <> upper(trim(p_emp_id)) or l_status <> 'RETURNED'
            or l_current_route is not null then
             raise_application_error(-20045, 'Only the creator may resubmit a document returned to the creator.');
         end if;
 
-        update df_document set version_no = version_no + 1 where document_id = p_document_id;
-        pkg_df_document.create_version(p_document_id, p_emp_id, p_comments);
-        update df_document_route set status = 'WAITING', started_at = null, completed_at = null
+        -- Preserve older route versions as CANCELLED for immutable audit,
+        -- then rebuild a fresh route snapshot for the new version using the
+        -- updated amount, item, and active configuration.
+        l_workflow_id := pkg_df_rule.find_workflow(p_document_id);
+        update df_document
+           set version_no = l_new_version,
+               workflow_id = l_workflow_id
          where document_id = p_document_id;
+        pkg_df_document.create_version(p_document_id, p_emp_id, p_comments);
+
+        update df_document_route
+           set status = 'CANCELLED'
+         where document_id = p_document_id
+           and route_version_no < l_new_version
+           and status in ('WAITING','ACTIVE','RETURNED');
+
+        pkg_df_rule.build_route(p_document_id, l_workflow_id);
+
         select route_id, assigned_emp_id into l_first_route, l_first_emp
           from (select route_id, assigned_emp_id from df_document_route
-                 where document_id = p_document_id order by step_no) where rownum = 1;
+                 where document_id = p_document_id
+                   and route_version_no = l_new_version
+                 order by step_no) where rownum = 1;
         activate_route(p_document_id, l_first_route, p_emp_id);
         pkg_df_history.log_action(p_document_id, 'RESUBMITTED', p_emp_id, l_first_emp,
             p_route_id => l_first_route, p_from_status => 'RETURNED',
@@ -337,13 +385,16 @@ create or replace package body pkg_df_workflow as
         l_task_id number;
         l_route_id number;
         l_can_reject varchar2(1);
+        l_old_status varchar2(20);
     begin
         if trim(p_comments) is null then
             raise_application_error(-20047, 'Rejection reason is required.');
         end if;
-        select t.task_id, t.route_id, r.can_reject_yn
-          into l_task_id, l_route_id, l_can_reject
-          from df_task t join df_document_route r on r.route_id = t.route_id
+        select t.task_id, t.route_id, r.can_reject_yn, d.current_status
+          into l_task_id, l_route_id, l_can_reject, l_old_status
+          from df_task t
+          join df_document_route r on r.route_id = t.route_id
+          join df_document d on d.document_id = t.document_id
          where t.document_id = p_document_id and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
            and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
@@ -362,7 +413,7 @@ create or replace package body pkg_df_workflow as
          where document_id = p_document_id;
         pkg_df_history.log_action(p_document_id, 'REJECTED', p_emp_id,
             p_route_id => l_route_id, p_task_id => l_task_id,
-            p_from_status => 'IN_PROCESS', p_to_status => 'REJECTED',
+            p_from_status => l_old_status, p_to_status => 'REJECTED',
             p_comments => p_comments);
     exception when no_data_found then
         raise_application_error(-20049, 'No pending task belongs to this employee.');

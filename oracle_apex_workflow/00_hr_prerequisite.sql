@@ -1,7 +1,5 @@
--- Validates the HR contract used by the workflow. This script makes no changes
--- to EMPLOYEES.
-
-set serveroutput on
+-- Validates the HR contract used by the workflow. Makes no changes to EMPLOYEES.
+-- Safe for Oracle APEX SQL Workshop, SQLcl, and SQL*Plus.
 
 declare
     l_missing varchar2(4000);
@@ -37,7 +35,6 @@ begin
             'EMPLOYEES has duplicate active EMP_ID values. Resolve them before installing workflow.');
     end if;
 
-    dbms_output.put_line('EMPLOYEES contract is valid.');
-    dbms_output.put_line('Mapping: DEPT_ID=department, BRANCH_ID=unit, COM_ID=company, LOC_ID=location.');
+    dbms_output.put_line('EMPLOYEES contract is valid (DEPT_ID=dept, BRANCH_ID=unit, COM_ID=company, LOC_ID=location).');
 end;
 /

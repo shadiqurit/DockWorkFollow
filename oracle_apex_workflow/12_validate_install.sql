@@ -1,8 +1,29 @@
-set serveroutput on
+-- Safe for Oracle APEX SQL Workshop (SQL Commands / SQL Scripts), SQLcl, and SQL*Plus.
+-- Verifies v2 schema columns and that all workflow packages, triggers, and views are VALID.
 
 declare
     l_errors number := 0;
+    l_cnt    number;
 begin
+    -- Check required v2 schema columns
+    select count(*) into l_cnt
+      from user_tab_columns
+     where table_name = 'DF_NUMBER_FORMAT'
+       and column_name in ('COMPANY_ID', 'LOCATION_ID');
+    if l_cnt < 2 then
+        l_errors := l_errors + 1;
+        dbms_output.put_line('MISSING COLUMN: DF_NUMBER_FORMAT.COMPANY_ID / LOCATION_ID (run 17_deploy_engine_v2.sql).');
+    end if;
+
+    select count(*) into l_cnt
+      from user_tab_columns
+     where table_name = 'DF_DOCUMENT_ROUTE'
+       and column_name = 'ROUTE_VERSION_NO';
+    if l_cnt = 0 then
+        l_errors := l_errors + 1;
+        dbms_output.put_line('MISSING COLUMN: DF_DOCUMENT_ROUTE.ROUTE_VERSION_NO (run 17_deploy_engine_v2.sql).');
+    end if;
+
     for e in (
         select name, type, line, position, text
           from user_errors
@@ -37,6 +58,6 @@ begin
     if l_errors > 0 then
         raise_application_error(-20999, 'Workflow installation has ' || l_errors || ' compilation/validation errors.');
     end if;
-    dbms_output.put_line('All workflow packages, triggers and views are VALID.');
+    dbms_output.put_line('OK: Schema v2 columns and all workflow packages, triggers, and views are VALID.');
 end;
 /

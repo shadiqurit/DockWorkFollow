@@ -612,23 +612,63 @@ window.DFApprovalPolicyEditor = (function () {
       evaluateHealthAndPreview();
     });
 
-    // Ladder Toolbar Listeners
+    // Ladder Toolbar Listeners (supports unlimited tiers: 4, 5, 6, 10+ tiers)
     document.getElementById("ap-btn-add-step").addEventListener("click", function () {
-      state.steps.push({
-        uid: "new_" + Date.now(),
-        rule_step_id: null,
-        step_no: getNextStepNo(),
-        step_name: "",
-        actor_type: "ROLE",
-        actor_id: "",
-        actor_label: "",
-        action_required: "APPROVE",
-        approval_limit: "",
-        can_review_yn: "Y",
-        can_return_yn: "Y",
-        can_reject_yn: "Y",
-        active_yn: "Y"
-      });
+      // If the final active tier is Unlimited, insert the new tier right before it
+      // so admins can seamlessly expand beyond 4 tiers without triggering an ordering error.
+      var unlimIdx = -1;
+      for (var i = state.steps.length - 1; i >= 0; i--) {
+        if (state.steps[i].active_yn === "Y") {
+          if (state.steps[i].approval_limit === "" || state.steps[i].approval_limit === null) {
+            unlimIdx = i;
+          }
+          break;
+        }
+      }
+
+      if (unlimIdx >= 0) {
+        var prevLimit = 0;
+        for (var k = unlimIdx - 1; k >= 0; k--) {
+          if (state.steps[k].active_yn === "Y" && state.steps[k].approval_limit !== "" && state.steps[k].approval_limit !== null) {
+            prevLimit = Number(state.steps[k].approval_limit) || 0;
+            break;
+          }
+        }
+        var suggestedLimit = prevLimit > 0 ? String(prevLimit * 2) : "10000";
+        var insertStepNo = Number(state.steps[unlimIdx].step_no) || getNextStepNo();
+        state.steps[unlimIdx].step_no = insertStepNo + 10;
+        state.steps.splice(unlimIdx, 0, {
+          uid: "new_" + Date.now(),
+          rule_step_id: null,
+          step_no: insertStepNo,
+          step_name: "",
+          actor_type: "ROLE",
+          actor_id: "",
+          actor_label: "",
+          action_required: "APPROVE",
+          approval_limit: suggestedLimit,
+          can_review_yn: "Y",
+          can_return_yn: "Y",
+          can_reject_yn: "Y",
+          active_yn: "Y"
+        });
+      } else {
+        state.steps.push({
+          uid: "new_" + Date.now(),
+          rule_step_id: null,
+          step_no: getNextStepNo(),
+          step_name: "",
+          actor_type: "ROLE",
+          actor_id: "",
+          actor_label: "",
+          action_required: "APPROVE",
+          approval_limit: "",
+          can_review_yn: "Y",
+          can_return_yn: "Y",
+          can_reject_yn: "Y",
+          active_yn: "Y"
+        });
+      }
       renderSteps();
     });
 
@@ -654,17 +694,16 @@ window.DFApprovalPolicyEditor = (function () {
           return DATA.roles.some(function (r) { return r.code === code; });
         }
         state.steps = [
-          { uid: "t1", rule_step_id: null, step_no: 40, step_name: "Department Authority", actor_type: "DEPT_HEAD", actor_id: "", actor_label: "Department Head", action_required: "APPROVE", approval_limit: "10000", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" },
-          { uid: "t2", rule_step_id: null, step_no: 50, step_name: "Accounts Authority", actor_type: "ROLE", actor_id: hasRole("ACCOUNTS_HEAD") ? "ACCOUNTS_HEAD" : "", actor_label: "", action_required: "APPROVE", approval_limit: "30000", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" },
-          { uid: "t3", rule_step_id: null, step_no: 60, step_name: "Finance Authority", actor_type: "ROLE", actor_id: hasRole("CFO") ? "CFO" : "", actor_label: "", action_required: "APPROVE", approval_limit: "50000", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" },
-          { uid: "t4", rule_step_id: null, step_no: 70, step_name: "Executive Authority", actor_type: "CONCERNED_ED", actor_id: "", actor_label: "Concerned ED", action_required: "APPROVE", approval_limit: "100000", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" },
-          { uid: "t5", rule_step_id: null, step_no: 80, step_name: "Managing Director Authority", actor_type: "ROLE", actor_id: hasRole("MANAGING_DIRECTOR") ? "MANAGING_DIRECTOR" : "", actor_label: "", action_required: "APPROVE", approval_limit: "", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" }
+          { uid: "t1", rule_step_id: null, step_no: 40, step_name: "Head of Purchase Dept. (HPD)", actor_type: "ROLE", actor_id: hasRole("PURCHASE_HEAD") ? "PURCHASE_HEAD" : "", actor_label: "", action_required: "APPROVE", approval_limit: "10000", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" },
+          { uid: "t2", rule_step_id: null, step_no: 50, step_name: "Concerned ED", actor_type: "CONCERNED_ED", actor_id: "", actor_label: "Concerned ED", action_required: "APPROVE", approval_limit: "50000", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" },
+          { uid: "t3", rule_step_id: null, step_no: 60, step_name: "Finance Director (FD)", actor_type: "ROLE", actor_id: hasRole("CFO") ? "CFO" : "", actor_label: "", action_required: "APPROVE", approval_limit: "200000", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" },
+          { uid: "t4", rule_step_id: null, step_no: 70, step_name: "Managing Director (MD)", actor_type: "ROLE", actor_id: hasRole("MANAGING_DIRECTOR") ? "MANAGING_DIRECTOR" : "", actor_label: "", action_required: "APPROVE", approval_limit: "", can_review_yn: "Y", can_return_yn: "Y", can_reject_yn: "Y", active_yn: "Y" }
         ];
         renderSteps();
       }
 
       if (state.steps.length > 0) {
-        apex.message.confirm("Replace current ladder rows with the standard 5-tier procurement template?", function (ok) {
+        apex.message.confirm("Replace current ladder rows with the standard 4-tier financial delegation template?", function (ok) {
           if (ok) applyTpl();
         });
       } else {
@@ -719,7 +758,19 @@ window.DFApprovalPolicyEditor = (function () {
         st.action_required = ev.target.value;
         evaluateHealthAndPreview();
       } else if (ev.target.classList.contains("ap-s-unlim")) {
-        st.approval_limit = ev.target.checked ? "" : "10000";
+        if (ev.target.checked) {
+          st.approval_limit = "";
+        } else {
+          var prevLim = 0;
+          var idxCur = Number(row.getAttribute("data-idx"));
+          for (var p = idxCur - 1; p >= 0; p--) {
+            if (state.steps[p].active_yn === "Y" && state.steps[p].approval_limit !== "" && state.steps[p].approval_limit !== null) {
+              prevLim = Number(state.steps[p].approval_limit) || 0;
+              break;
+            }
+          }
+          st.approval_limit = prevLim > 0 ? String(prevLim * 2) : "10000";
+        }
         renderSteps();
       } else if (ev.target.classList.contains("ap-s-rev")) {
         st.can_review_yn = ev.target.checked ? "Y" : "N";

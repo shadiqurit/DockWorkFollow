@@ -21,9 +21,17 @@ prompt [7/10] Review and distribution packages
 @@06_review_distribution_packages.sql
 prompt [8/10] APEX/reporting views
 @@07_apex_views.sql
-prompt [9/10] Seed configuration
+prompt [9/12] Seed configuration
 @@08_seed_configuration.sql
-prompt [10/10] Compile validation
+prompt [10/14] Approval Policy API (Pages 106/108)
+@@14_approval_rule_api.sql
+prompt [11/14] Workflow Master API (Page 109)
+@@15_workflow_api.sql
+prompt [12/14] Workflow Steps and Route Preview API (Pages 111/113)
+@@16_workflow_steps_preview_api.sql
+prompt [13/14] Items and Item Experts API (Page 103)
+@@18_item_expert_api.sql
+prompt [14/14] Compile validation
 @@12_validate_install.sql
 
 prompt Installation completed successfully.

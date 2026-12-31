@@ -283,15 +283,18 @@ create table df_approval_rule_step (
 create table df_number_format (
     number_format_id number default df_number_format_seq.nextval not null,
     type_id          number not null,
+    company_id       number,
+    company_code     varchar2(30),
+    location_id      number,
+    location_code    varchar2(30),
     prefix           varchar2(20) not null,
     reset_type       varchar2(10) default 'MONTHLY' not null,
-    format_mask      varchar2(100) default '{PREFIX}-{YYYYMM}/{SEQ}' not null,
+    format_mask      varchar2(100) default '{PREFIX}-{COMP}-{LOC}-{YYYYMM}/{SEQ}' not null,
     sequence_width   number default 5 not null,
     last_period      varchar2(12),
     last_number      number default 0 not null,
     active_yn        varchar2(1) default 'Y' not null,
     constraint df_number_format_pk primary key (number_format_id),
-    constraint df_number_format_u1 unique (type_id),
     constraint df_number_format_fk1 foreign key (type_id) references df_document_type(type_id),
     constraint df_number_format_reset_ck check (reset_type in ('MONTHLY','YEARLY','NEVER')),
     constraint df_number_format_width_ck check (sequence_width between 1 and 12),
@@ -407,6 +410,7 @@ create table df_document_attachment (
 create table df_document_route (
     route_id          number default df_route_seq.nextval not null,
     document_id       number not null,
+    route_version_no  number default 1 not null,
     step_no           number not null,
     source_type       varchar2(20) not null,
     source_id         number,
@@ -424,7 +428,7 @@ create table df_document_route (
     started_at        timestamp with local time zone,
     completed_at      timestamp with local time zone,
     constraint df_document_route_pk primary key (route_id),
-    constraint df_document_route_u1 unique (document_id, step_no),
+    constraint df_document_route_u1 unique (document_id, route_version_no, step_no),
     constraint df_document_route_fk1 foreign key (document_id) references df_document(document_id),
     constraint df_document_route_fk2 foreign key (assigned_role_id) references df_role(role_id),
     constraint df_document_route_source_ck check (source_type in ('WORKFLOW_STEP','APPROVAL_RULE')),
@@ -520,7 +524,9 @@ create index df_approval_rule_i2 on df_approval_rule(
     workflow_id, item_id, item_category_id, company_id, unit_id, location_id, active_yn);
 create index df_document_i1 on df_document(current_status, current_assignee_emp_id);
 create index df_document_i2 on df_document(creator_emp_id, created_at);
-create index df_document_route_i1 on df_document_route(document_id, step_no, status);
+create unique index df_number_format_u_scope on df_number_format(
+    type_id, nvl(company_id, -1), nvl(location_id, -1));
+create index df_document_route_i1 on df_document_route(document_id, route_version_no, step_no, status);
 create index df_task_i1 on df_task(assigned_to_emp_id, status, task_type);
 create index df_task_i2 on df_task(document_id, status);
 create index df_action_history_i1 on df_action_history(document_id, action_at);
@@ -538,6 +544,8 @@ comment on column df_document.department_id is 'Numeric EMPLOYEES.DEPT_ID-compat
 comment on column df_document.unit_id is 'Numeric EMPLOYEES.BRANCH_ID-compatible unit/branch identifier';
 comment on column df_document.company_id is 'Numeric EMPLOYEES.COM_ID-compatible company identifier';
 comment on column df_document.location_id is 'Numeric EMPLOYEES.LOC_ID-compatible location identifier';
+comment on column df_document.total_amount is 'Approximate / estimated total amount (used for Pre-Procurement Note approval ladder)';
+comment on column df_purchase.total_amount is 'Approximate / estimated purchase amount in currency_code';
 comment on column df_role_assignment.emp_id is 'EMPLOYEES.EMP_ID business employee code';
 comment on column df_role_assignment.department_id is 'Numeric EMPLOYEES.DEPT_ID-compatible scope';
 comment on column df_role_assignment.unit_id is 'Numeric EMPLOYEES.BRANCH_ID-compatible scope';

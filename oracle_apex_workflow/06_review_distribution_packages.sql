@@ -24,6 +24,7 @@ create or replace package body pkg_df_review as
         l_route_id number;
         l_can_review varchar2(1);
         l_allow_review varchar2(1);
+        l_old_status varchar2(20);
         l_review_task_id number;
     begin
         if trim(p_reviewer_emp_id) is null or trim(p_instruction) is null then
@@ -36,8 +37,8 @@ create or replace package body pkg_df_review as
             raise_application_error(-20061, 'A task owner cannot send a review to themselves.');
         end if;
 
-        select t.task_id, t.route_id, r.can_review_yn, dt.allow_review_yn
-          into l_parent_task_id, l_route_id, l_can_review, l_allow_review
+        select t.task_id, t.route_id, r.can_review_yn, dt.allow_review_yn, d.current_status
+          into l_parent_task_id, l_route_id, l_can_review, l_allow_review, l_old_status
           from df_task t
           join df_document_route r on r.route_id = t.route_id
           join df_document d on d.document_id = t.document_id
@@ -65,7 +66,7 @@ create or replace package body pkg_df_review as
          where document_id = p_document_id;
         pkg_df_history.log_action(p_document_id, 'REVIEW_REQUESTED', p_emp_id,
             p_reviewer_emp_id, l_route_id, l_review_task_id,
-            'IN_PROCESS', 'UNDER_REVIEW', p_instruction);
+            l_old_status, 'UNDER_REVIEW', p_instruction);
     exception when no_data_found then
         raise_application_error(-20063, 'No pending workflow task belongs to this employee.');
     end request_review;

@@ -1,105 +1,80 @@
-# Oracle APEX Document Approval Workflow
+# Oracle APEX Document Approval Workflow (v2)
 
-This folder is the normalized replacement for the fixed `L0...L12` document-forwarding implementation. It is designed for Oracle Database 19c and Oracle APEX, uses cumulative approval (Option B), permits one-level ad-hoc review, and permits distribution only to internal employees or departments.
+Clean, normalized document approval workflow engine for **Oracle Database 19c** and **Oracle APEX 21.2**.
 
-The workflow integrates directly with `EMPLOYEES`. Employee actors use `EMPLOYEES.EMP_ID` (`VARCHAR2(30)`), while all organizational matching uses numeric IDs:
+Integrates directly with `EMPLOYEES` (`EMP_ID` as `VARCHAR2(30)`, numeric org IDs):
 
-| Workflow field | EMPLOYEES source |
+| Workflow field | `EMPLOYEES` column |
 |---|---|
 | `DEPARTMENT_ID` | `DEPT_ID` |
 | `UNIT_ID` | `BRANCH_ID` |
 | `COMPANY_ID` | `COM_ID` |
 | `LOCATION_ID` | `LOC_ID` |
 
-Optional `DEPARTMENT_CODE`, `UNIT_CODE`, `COMPANY_CODE`, and `LOCATION_CODE` columns are retained as readable snapshots. They are not used for rule or actor matching.
+## Quick Deploy / Upgrade (Already-Installed Database)
 
-The legacy files are not modified or dropped. This matters because the supplied source has conflicting versions and at least one structural error: `DF_MASTER.sql` creates `DOC_FORWARDING` but then adds constraints and a trigger to `DF_MASTER`. The two `DF_FORWARDING_INS` versions also have different signatures, and the amount threshold is hard-coded at 50,000. The new packages replace that behavior explicitly.
+In **APEX SQL Workshop → SQL Scripts**, upload and run these **two files**:
 
-## Installation
+1. **`17_deploy_engine_v2.sql`** — Upgrades schema columns, syncs all 22 `DF_*_SEQ` sequences, updates all triggers, packages, views, APEX APIs, non-destructive baseline seed, and runs compile validation.
+2. **`13_smoke_test.sql`** — Rollback-safe end-to-end verification (uses existing active `EMPLOYEES` rows and leaves zero test rows behind).
 
-Run from the `oracle_apex_workflow` directory with SQLcl or SQL*Plus as the APEX parsing schema:
+For a brand-new empty schema using SQLcl / SQL\*Plus:
 
 ```sql
 @00_install.sql
-```
-
-APEX SQL Workshop does not process the `@@` include commands consistently across releases. When using SQL Workshop, run `00_hr_prerequisite.sql`, files `01` through `08`, and then `12_validate_install.sql` in that order.
-
-Then migrate the reusable legacy configuration:
-
-```sql
-@10_migrate_legacy_configuration.sql
-```
-
-Review role assignments, item experts, document types, workflows, and the approval matrix in APEX before enabling users. If old transaction history must also be retained, back up the schema and run:
-
-```sql
-@11_migrate_legacy_documents.sql
-```
-
-Finally run the rollback-safe end-to-end test:
-
-```sql
 @13_smoke_test.sql
 ```
 
-`00_install.sql` is intended for a clean installation. It is not a rerunnable upgrade script because base tables and sequences are created directly. The seed and migration scripts are idempotent.
+## Core Engine Rules
 
-## Runtime rules
+- **All roles & item experts are managed in APEX** (`DF_ROLE`, `DF_ROLE_ASSIGNMENT`, `DF_ITEM`, `DF_ITEM_EXPERT`) per Company, Location (Head Office vs Factory), Unit, and Department.
+- **First step on every document:** Applicant's own Department Head (`DEPT_HEAD` matched from creator's `DEPT_ID` + document's Company/Location).
+- **Company + Location independent numbering:** `DF_NUMBER_FORMAT` auto-provisions separate serial counters per `(TYPE_ID, COMPANY_ID, LOCATION_ID)` using `{PREFIX}-{COMP}-{LOC}-{YYYYMM}/{SEQ}`.
+- **Unified Pre-Procurement Approx. Amount ladder (Procurement Note only):**
+  - Fixed technical steps: `10 Department Head` → `20 Item Expert`
+  - Default cumulative approval tiers (expandable to **5, 6, 7+ unlimited tiers** on Page 108):
 
-- APEX calls packages; it does not update task, route, history, or status columns directly.
-- Packages never commit. APEX owns the transaction and rolls back automatically when a process raises an error.
-- A submitted route is a snapshot. Later master-data changes do not rewrite it.
-- The current task is locked with `SELECT ... FOR UPDATE`, preventing double approval.
-- History is insert-only. Documents, route snapshots, and tasks cannot be physically deleted.
-- A review task can only point to a workflow task. Reviewers cannot create another review or advance the main route.
-- `DF_DISTRIBUTION` accepts only `EMPLOYEE` or `DEPARTMENT`; external-person fields do not exist.
-- Employee identifiers are `VARCHAR2(30)` to remain compatible with values such as `IPI-000831`.
-- Department, unit/branch, company, and location identifiers are `NUMBER` and compatible with `EMPLOYEES`.
-- Only active employees (`EMPLOYEES.STATUS = 1`) can be newly resolved as actors, reviewers, delegates, or employee recipients.
+| Approx. Amount (BDT) | Ceiling | Approving / Final Authority |
+|---|---:|---|
+| 0 – 10,000 | 10,000 | Head of Purchase Dept. (HPD) |
+| 10,001 – 50,000 | 50,000 | Concerned ED |
+| 50,001 – 200,000 | 200,000 | Finance Director (FD) |
+| 200,001+ | Unlimited | Managing Director (MD) |
 
-## Cumulative approval
+- **Route snapshot & resubmission:** Submitted routes are snapshotted with `ROUTE_VERSION_NO`. When returned to the creator and resubmitted with updated amount/item, previous routes are marked `CANCELLED` and a new route version is snapshotted.
+- **Sequential multiple reviews:** Any pending approver can request reviews one after another from any active employee; after each review completes, control returns to the requesting approver.
+- **Post-approval distribution:** Approved documents can be distributed internally to `EMPLOYEE` or `DEPARTMENT` without changing `APPROVED` status.
+- **Concurrency & audit safety:** Packages lock pending tasks (`SELECT ... FOR UPDATE`), never commit (APEX owns transactions), and keep `DF_ACTION_HISTORY` strictly insert-only.
 
-`DF_APPROVAL_RULE` selects the most specific active policy by item, category, company, location, and unit. `DF_APPROVAL_RULE_STEP` stores ordered approval ceilings. Route building adds each authority until the first ceiling covering the document amount. A `NULL` ceiling is the unlimited final authority.
+## Clean File Map
 
-The included procurement sample is:
-
-| Ceiling | Authority |
-|---:|---|
-| 10,000 | Department Head |
-| 30,000 | Accounts Head |
-| 50,000 | CFO |
-| 100,000 | Concerned Executive Director |
-| Unlimited | Managing Director |
-
-The fixed procurement checks (department, item expert, and purchase head) are configured separately as workflow steps.
-
-## Required configuration before go-live
-
-1. If an APEX username differs from `EMPLOYEES.EMP_ID`, map that alias in `DF_APP_USER`. Direct active `EMP_ID` logins require no mapping row.
-2. Verify department-specific `DEPT_HEAD` and `CONCERNED_ED` assignments.
-3. Verify `PURCHASE_HEAD`, `ACCOUNTS_HEAD`, `CFO`, and `MANAGING_DIRECTOR` assignments.
-4. Verify primary item experts by company, unit, and location.
-5. Test rule specificity and approval ceilings using representative amounts.
-6. Create the APEX authorization schemes and pages described in `APEX_PAGE_DESIGN.md`.
-7. Revoke direct DML on transaction tables from any runtime account that is not the parsing schema.
-
-The supplied `EMPLOYEES` DDL does not declare a primary key or unique constraint. The installer therefore does not create foreign keys to it, but the prerequisite script rejects duplicate active `EMP_ID` values. Add organization-approved indexes/constraints to `EMPLOYEES.ID` and `EMPLOYEES.EMP_ID` separately if they do not already exist in the live database.
-
-## File map
-
-- `00_hr_prerequisite.sql`: read-only validation of the `EMPLOYEES` contract
-- `01_schema.sql`: tables, constraints, sequences, numeric organization IDs, optional code snapshots, indexes
-- `02_triggers.sql`: audit and no-delete/no-nested-review safeguards
-- `03_core_packages.sql`: immutable history and actor resolution/delegation
-- `04_document_rule_packages.sql`: document editing, numbering, conditions, rule selection, route snapshot
-- `05_workflow_package.sql`: submit, forward, recommend, approve, return, resubmit, reject, cancel
-- `06_review_distribution_packages.sql`: one-level review and internal distribution
-- `07_apex_views.sql`: security helpers and user-facing report views
-- `08_seed_configuration.sql`: document types, workflows, roles, cumulative sample policy
-- `09_apex_page_9999_processes.sql`: copy-ready Page 9999 and After Authentication process source
-- `10_migrate_legacy_configuration.sql`: items, experts, heads, concerned ED assignments
-- `11_migrate_legacy_documents.sql`: optional legacy header/L0-L12 migration
-- `12_validate_install.sql`: compilation check
-- `13_smoke_test.sql`: rollback-safe end-to-end verification
-- `LEGACY_AUDIT.md`: findings from every supplied legacy table/procedure/trigger variant
+| File / Folder | Purpose |
+|---|---|
+| `00_hr_prerequisite.sql` | Read-only check of `EMPLOYEES` columns |
+| `00_install.sql` | Clean-install master script (SQLcl / SQL\*Plus) |
+| `01_schema.sql` | Normalized tables, constraints, sequences, indexes |
+| `02_triggers.sql` | Audit, immutability, no-delete, active-employee triggers |
+| `03_core_packages.sql` | `PKG_DF_HISTORY`, `PKG_DF_ACTOR` |
+| `04_document_rule_packages.sql` | `PKG_DF_DOCUMENT`, `PKG_DF_RULE` |
+| `05_workflow_package.sql` | `PKG_DF_WORKFLOW` |
+| `06_review_distribution_packages.sql` | `PKG_DF_REVIEW`, `PKG_DF_DISTRIBUTION` |
+| `07_apex_views.sql` | `PKG_DF_SECURITY` and APEX reporting views |
+| `08_seed_configuration.sql` | Non-destructive baseline roles, 7 doc types, templates |
+| `09_apex_page_9999_processes.sql` | APEX Page 9999 Login + After Authentication process |
+| `12_validate_install.sql` | Schema v2 & compilation validator |
+| `13_smoke_test.sql` | Rollback-safe end-to-end smoke test |
+| `14_approval_rule_api.sql` | `V_DF_APPROVAL_RULE_ADMIN`, `PKG_DF_APPROVAL_RULE_API` (Pages 106/108) |
+| `15_workflow_api.sql` | `V_DF_WORKFLOW_ADMIN`, `PKG_DF_WORKFLOW_API` (Page 109) |
+| `16_workflow_steps_preview_api.sql` | `V_DF_WORKFLOW_STEP_ADMIN`, `PKG_DF_STEP_PREVIEW_API` (Pages 111 & 113) |
+| `17_deploy_engine_v2.sql` | **One-click SQL Workshop deploy/upgrade script** |
+| `18_item_expert_api.sql` | `V_DF_ITEM_ADMIN`, `V_DF_ITEM_EXPERT_ADMIN`, `PKG_DF_ITEM_EXPERT_API` (Page 103) |
+| `apex_page_103_items_experts/` | Modular HTML/CSS/JS/AJAX for Page 103 (Items & Item Experts) |
+| `apex_pages_106_108_approval_policy/` | Modular HTML/CSS/JS/AJAX for Pages 106 & 108 |
+| `apex_page_109_workflow/` | Modular HTML/CSS/JS/AJAX for Page 109 |
+| `apex_page_111_workflow_steps/` | Modular HTML/CSS/JS/AJAX for Page 111 (Steps & Conditions) |
+| `apex_page_113_route_preview/` | Modular HTML/CSS/JS/AJAX for Page 113 (Route Preview & Simulator) |
+| `APEX_PAGE_DESIGN.md` | Full APEX application design (Pages 1–151) |
+| `APEX_PAGE_103_ITEMS_EXPERTS_GUIDE.md` | Setup guide for Page 103 (Items & Item Experts) |
+| `APEX_PAGE_106_108_APPROVAL_POLICY_GUIDE.md` | Setup guide for Pages 106 & 108 |
+| `APEX_PAGE_109_WORKFLOW_GUIDE.md` | Setup guide for Page 109 |
+| `APEX_PAGE_111_113_STEPS_PREVIEW_GUIDE.md` | Setup guide for Pages 111 & 113 |

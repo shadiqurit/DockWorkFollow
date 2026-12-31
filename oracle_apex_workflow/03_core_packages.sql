@@ -130,8 +130,43 @@ create or replace package body pkg_df_actor as
     end get_role_employee;
 
     function get_department_head(p_document_id in number, p_role_id out number) return varchar2 is
+        l_emp_id varchar2(30);
     begin
-        return get_role_employee('DEPT_HEAD', p_document_id, p_role_id);
+        -- Always resolve the applicant's (creator's) own Department Head first,
+        -- matching creator's company, unit, location, and department from EMPLOYEES
+        -- (falling back to DF_DOCUMENT scope columns if any employee column is null).
+        select role_id, emp_id
+          into p_role_id, l_emp_id
+          from (
+                select r.role_id, ra.emp_id,
+                       (case when ra.company_id  is not null then 1 else 0 end +
+                        case when ra.unit_id     is not null then 1 else 0 end +
+                        case when ra.location_id is not null then 1 else 0 end +
+                        case when ra.department_id is not null then 1 else 0 end) specificity,
+                       ra.priority_no, ra.effective_from
+                  from df_role r
+                  join df_role_assignment ra on ra.role_id = r.role_id
+                  join df_document d on d.document_id = p_document_id
+                  left join employees ce on upper(ce.emp_id) = upper(d.creator_emp_id)
+                                        and nvl(ce.status, 0) = 1
+                  join employees e on upper(e.emp_id) = upper(ra.emp_id)
+                 where r.role_code = 'DEPT_HEAD'
+                   and r.active_yn = 'Y'
+                   and ra.active_yn = 'Y'
+                   and nvl(e.status, 0) = 1
+                   and trunc(sysdate) between ra.effective_from and nvl(ra.effective_to, date '2999-12-31')
+                   and (ra.company_id is null or ra.company_id = nvl(d.company_id, ce.com_id))
+                   and (ra.unit_id is null or ra.unit_id = nvl(d.unit_id, ce.branch_id))
+                   and (ra.location_id is null or ra.location_id = nvl(d.location_id, ce.loc_id))
+                   and (ra.department_id is null or ra.department_id = nvl(ce.dept_id, d.department_id))
+                 order by specificity desc, ra.priority_no, ra.effective_from desc, ra.assignment_id
+               )
+         where rownum = 1;
+        return upper(l_emp_id);
+    exception
+        when no_data_found then
+            raise_application_error(-20002,
+                'No active DEPT_HEAD role assignment for applicant of document ' || p_document_id || '.');
     end;
 
     function get_concerned_ed(p_document_id in number, p_role_id out number) return varchar2 is

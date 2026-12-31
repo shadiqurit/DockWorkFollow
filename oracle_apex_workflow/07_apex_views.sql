@@ -137,7 +137,12 @@ create or replace package body pkg_df_security as
                         where t.document_id = p_document_id and upper(t.assigned_to_emp_id) = l_emp)
             or exists (select 1 from df_distribution x
                         where x.document_id = p_document_id and x.recipient_type = 'EMPLOYEE'
-                          and upper(x.recipient_emp_id) = l_emp);
+                          and upper(x.recipient_emp_id) = l_emp)
+            or exists (select 1 from df_distribution x
+                         join v_df_employee e on e.employee_code = l_emp
+                        where x.document_id = p_document_id
+                          and x.recipient_type = 'DEPARTMENT'
+                          and x.recipient_dept_id = e.department_id);
         return case when l_count > 0 then 'Y' else 'N' end;
     end;
 end pkg_df_security;
@@ -199,24 +204,44 @@ select h.action_id, h.document_id, h.action_at, h.action_type,
   left join v_df_employee to_emp on to_emp.employee_code = upper(h.action_to_emp_id);
 
 create or replace view v_df_route_status as
-select r.route_id, r.document_id, r.step_no, r.step_name, r.step_type,
+select r.route_id, r.document_id, r.route_version_no, r.step_no, r.step_name, r.step_type,
        r.action_required, r.assigned_emp_id, e.employee_name assigned_employee_name,
        ro.role_code, ro.role_name,
        r.delegated_from_emp_id, r.status, r.is_final_yn,
        r.started_at, r.completed_at
   from df_document_route r
+  join df_document d on d.document_id = r.document_id
+                     and r.route_version_no = d.version_no
+  left join df_role ro on ro.role_id = r.assigned_role_id
+  left join v_df_employee e on e.employee_code = upper(r.assigned_emp_id);
+
+create or replace view v_df_route_history as
+select r.route_id, r.document_id, r.route_version_no, r.step_no, r.step_name, r.step_type,
+       r.action_required, r.assigned_emp_id, e.employee_name assigned_employee_name,
+       ro.role_code, ro.role_name,
+       r.delegated_from_emp_id, r.status, r.is_final_yn,
+       case when r.route_version_no = d.version_no then 'Y' else 'N' end is_current_version_yn,
+       r.started_at, r.completed_at
+  from df_document_route r
+  join df_document d on d.document_id = r.document_id
   left join df_role ro on ro.role_id = r.assigned_role_id
   left join v_df_employee e on e.employee_code = upper(r.assigned_emp_id);
 
 create or replace view v_df_received_documents as
 select x.distribution_id, x.document_id, d.document_no, d.subject,
-       dt.type_name, x.sent_by_emp_id, x.sent_at, x.delivery_status,
+       dt.type_name, x.recipient_type, x.recipient_dept_id, x.recipient_dept_code,
+       x.sent_by_emp_id, x.sent_at, x.delivery_status,
        x.viewed_at, x.acknowledged_at, x.message
   from df_distribution x
   join df_document d on d.document_id = x.document_id
   join df_document_type dt on dt.type_id = d.type_id
- where x.recipient_type = 'EMPLOYEE'
-   and upper(x.recipient_emp_id) = pkg_df_security.current_emp_id;
+ where (x.recipient_type = 'EMPLOYEE'
+        and upper(x.recipient_emp_id) = pkg_df_security.current_emp_id)
+    or (x.recipient_type = 'DEPARTMENT'
+        and x.recipient_dept_id = (
+            select e.department_id
+              from v_df_employee e
+             where e.employee_code = pkg_df_security.current_emp_id));
 
 create or replace view v_df_dashboard_counts as
 select
