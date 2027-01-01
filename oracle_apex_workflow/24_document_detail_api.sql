@@ -542,6 +542,13 @@ create or replace package body pkg_df_document_detail_api as
                             p_session     => l_sess,
                             p_items       => 'P120_DOCUMENT_ID',
                             p_values      => to_char(p_document_id)));
+                    apex_json.write('p150_print',
+                        apex_page.get_url(
+                            p_application => l_app_id,
+                            p_page        => 150,
+                            p_session     => l_sess,
+                            p_items       => 'P150_DOCUMENT_ID',
+                            p_values      => to_char(p_document_id)));
                     apex_json.write('download_url_tpl',
                         'f?p=' || l_app_id || ':121:' || l_sess ||
                         ':APPLICATION_PROCESS=DOWNLOAD_ATTACHMENT:::P121_DOCUMENT_ID:' || to_char(p_document_id));

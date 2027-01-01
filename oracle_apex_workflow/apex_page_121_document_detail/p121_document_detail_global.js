@@ -620,7 +620,13 @@ var DFDocumentDetailPage = (function () {
   function bindEvents() {
     $("dd-bdp").addEventListener("click", closeModals);
     document.querySelectorAll(".dd-m-close").forEach(function (b) { b.addEventListener("click", closeModals); });
-    $("dd-btn-print").addEventListener("click", function () { window.print(); });
+    $("dd-btn-print").addEventListener("click", function () {
+      if (S.urls && S.urls.p150_print) {
+        window.open(S.urls.p150_print, "_blank");
+      } else {
+        window.print();
+      }
+    });
     $("dd-btn-refresh").addEventListener("click", function () {
       if (!S.doc) return;
       callAjax(S.cfg.callbacks.getDetail, { x01: S.doc.document_id })

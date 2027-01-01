@@ -1,0 +1,119 @@
+/* Page 150 - Official Printable Approval Sheet (Oracle APEX 21.2) - Scoped under #df-pr-root */
+#df-pr-root {
+  --tx: #0f172a; --mu: #475569; --bd: #cbd5e1; --bds: #94a3b8;
+  --pr: #1d4ed8; --em: #047857; --rs: #b91c1c; --am: #b45309;
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+  color: var(--tx); line-height: 1.45; box-sizing: border-box;
+}
+#df-pr-root *, #df-pr-root *::before, #df-pr-root *::after { box-sizing: border-box; }
+#df-pr-root a { text-decoration: none; }
+#df-pr-root .pr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+#df-pr-root .pr-mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; }
+
+/* Screen Toolbar */
+#df-pr-root .pr-toolbar {
+  max-width: 210mm; margin: 0 auto 16px; padding: 12px 16px;
+  background: #fff; border: 1px solid #e2e8f0; border-radius: 10px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  box-shadow: 0 2px 10px rgba(15,23,42,.05);
+}
+#df-pr-root .pr-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px;
+  border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  border: 1px solid #cbd5e1; background: #fff; color: var(--tx);
+}
+#df-pr-root .pr-btn:hover { background: #f1f5f9; }
+#df-pr-root .pr-btn-pr { background: #2563eb; border-color: #2563eb; color: #fff; }
+#df-pr-root .pr-btn-pr:hover { background: #1d4ed8; color: #fff; }
+#df-pr-root .pr-sel { height: 32px; padding: 0 10px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 12.5px; }
+#df-pr-root .pr-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: #334155; cursor: pointer; }
+#df-pr-root .pr-err-box { max-width: 600px; margin: 40px auto; padding: 28px; background: #fff; border: 1px solid #fecaca; border-radius: 12px; text-align: center; }
+
+/* A4 Formal Sheet */
+#df-pr-root .pr-sheet {
+  width: 210mm; max-width: 100%; min-height: 285mm; margin: 0 auto 24px;
+  padding: 14mm 15mm; background: #fff; border: 1px solid #e2e8f0;
+  box-shadow: 0 8px 30px rgba(15,23,42,.08);
+}
+#df-pr-root .pr-sheet.compact { padding: 9mm 11mm; font-size: 11.5px; }
+
+/* Letterhead */
+#df-pr-root .pr-letterhead {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding-bottom: 10px; border-bottom: 2.5px solid #0f172a; margin-bottom: 12px;
+}
+#df-pr-root .pr-co-name { font-size: 18px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
+#df-pr-root .pr-co-sub { font-size: 11.5px; color: var(--mu); margin-top: 2px; }
+#df-pr-root .pr-doc-type { font-size: 14px; font-weight: 800; color: var(--pr); text-transform: uppercase; margin-top: 6px; letter-spacing: .03em; }
+#df-pr-root .pr-stamp {
+  display: inline-block; padding: 4px 12px; border: 2px solid; border-radius: 6px;
+  font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
+}
+#df-pr-root .pr-stamp.st-APPROVED { color: var(--em); border-color: var(--em); background: #ecfdf5; }
+#df-pr-root .pr-stamp.st-REJECTED { color: var(--rs); border-color: var(--rs); background: #fef2f2; }
+#df-pr-root .pr-stamp.st-IN_PROCESS, #df-pr-root .pr-stamp.st-UNDER_REVIEW { color: var(--pr); border-color: var(--pr); background: #eff6ff; }
+#df-pr-root .pr-stamp.st-RETURNED { color: var(--am); border-color: var(--am); background: #fffbeb; }
+#df-pr-root .pr-stamp.st-DRAFT, #df-pr-root .pr-stamp.st-CANCELLED { color: #475569; border-color: #64748b; background: #f1f5f9; }
+
+/* Metadata & Subject */
+#df-pr-root .pr-meta-tbl { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 12px; }
+#df-pr-root .pr-meta-tbl th, #df-pr-root .pr-meta-tbl td { border: 1px solid var(--bd); padding: 5px 8px; text-align: left; }
+#df-pr-root .pr-meta-tbl th { background: #f8fafc; font-weight: 700; color: #334155; width: 16%; }
+#df-pr-root .pr-meta-tbl td { width: 34%; }
+
+#df-pr-root .pr-subj-bar {
+  padding: 8px 11px; background: #f8fafc; border: 1px solid var(--bd); border-left: 4px solid #0f172a;
+  font-size: 13.5px; font-weight: 700; margin-bottom: 12px;
+}
+#df-pr-root .pr-sec-title {
+  font-size: 11.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em;
+  color: #1e293b; border-bottom: 1px solid var(--bd); padding-bottom: 3px; margin: 14px 0 8px;
+}
+#df-pr-root .pr-body {
+  font-size: 12.5px; line-height: 1.6; padding: 4px 2px 8px;
+}
+#df-pr-root .pr-body table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+#df-pr-root .pr-body td, #df-pr-root .pr-body th { border: 1px solid var(--bds); padding: 5px 7px; }
+
+/* Data Tables */
+#df-pr-root .pr-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 10px; }
+#df-pr-root .pr-tbl th { background: #f1f5f9; border: 1px solid var(--bd); padding: 6px 8px; text-align: left; font-weight: 700; color: #1e293b; }
+#df-pr-root .pr-tbl td { border: 1px solid var(--bd); padding: 6px 8px; vertical-align: top; }
+
+/* Formal Signature Matrix */
+#df-pr-root .pr-sig-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 8px;
+}
+#df-pr-root .pr-sig-box {
+  border: 1px solid var(--bd); border-radius: 6px; padding: 8px 10px;
+  display: flex; flex-direction: column; justify-content: space-between; min-height: 92px;
+  page-break-inside: avoid; break-inside: avoid;
+}
+#df-pr-root .pr-sig-box.signed { border-color: #86efac; background: #f7fef9; }
+#df-pr-root .pr-sig-step { font-size: 10.5px; font-weight: 800; text-transform: uppercase; color: var(--mu); }
+#df-pr-root .pr-sig-name { font-size: 12px; font-weight: 700; margin-top: 4px; }
+#df-pr-root .pr-sig-meta { font-size: 10.5px; color: var(--mu); }
+#df-pr-root .pr-sig-foot {
+  margin-top: 8px; padding-top: 5px; border-top: 1px dashed var(--bd);
+  display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; font-weight: 700;
+}
+
+/* System Footer */
+#df-pr-root .pr-footer {
+  margin-top: 18px; padding-top: 8px; border-top: 1px solid var(--bd);
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  font-size: 10.5px; color: var(--mu);
+}
+
+/* Print Media Rules */
+@page { size: A4 portrait; margin: 10mm; }
+@media print {
+  header.t-Header, .t-Body-nav, .t-Body-title, .t-Footer, .t-Body-actions,
+  #df-pr-root .pr-no-print { display: none !important; }
+  .t-Body-main, .t-Body-content, .t-Body-contentInner { margin: 0 !important; padding: 0 !important; }
+  #df-pr-root .pr-sheet {
+    width: 100% !important; min-height: auto !important; margin: 0 !important;
+    padding: 0 !important; border: 0 !important; box-shadow: none !important;
+  }
+  #df-pr-root .pr-tbl tr { page-break-inside: avoid; break-inside: avoid; }
+}

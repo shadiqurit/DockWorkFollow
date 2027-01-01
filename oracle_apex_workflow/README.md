@@ -79,6 +79,7 @@ For a brand-new empty schema using SQLcl / SQL\*Plus:
 | `24_document_detail_api.sql` | `PKG_DF_DOCUMENT_DETAIL_API` (Page 121 Document Detail & Approval Action Bar) |
 | `25_my_inbox_api.sql` | `PKG_DF_MY_INBOX_API` (Page 130 My Work Inbox) |
 | `26_delegation_api.sql` | `V_DF_DELEGATION_ADMIN`, `PKG_DF_DELEGATION_API` (Page 114 Delegations Setup Studio) |
+| `27_document_print_api.sql` | `PKG_DF_PRINT_API` (Page 150 Official Printable Approval Sheet) |
 | `apex_page_101_document_types/` | Modular HTML/CSS/JS/AJAX for Page 101 (Document Types & Number Formats) |
 | `apex_page_103_items_experts/` | Modular HTML/CSS/JS/AJAX for Page 103 (Items & Item Experts) |
 | `apex_pages_104_105_roles/` | Modular HTML/CSS/JS/AJAX for Pages 104 & 105 (Roles & Role Assignments) |
@@ -91,6 +92,7 @@ For a brand-new empty schema using SQLcl / SQL\*Plus:
 | `apex_page_121_document_detail/` | Modular HTML/CSS/JS/AJAX for Page 121 (Document Detail & Approval Action Bar) |
 | `apex_page_130_my_inbox/` | Modular HTML/CSS/JS/AJAX for Page 130 (My Work Inbox) |
 | `apex_page_133_document_tracking/` | Modular HTML/CSS/JS/AJAX for Page 133 (Document List & Live Tracking Studio) |
+| `apex_page_150_print_sheet/` | Modular HTML/CSS/JS/AJAX for Page 150 (Official Printable Approval Sheet) |
 | `APEX_PAGE_DESIGN.md` | Full APEX application design (Pages 1–151) |
 | `APEX_PAGE_101_DOCUMENT_TYPES_GUIDE.md` | Setup guide for Page 101 (Document Types & Number Formats) |
 | `APEX_PAGE_103_ITEMS_EXPERTS_GUIDE.md` | Setup guide for Page 103 (Items & Item Experts) |
@@ -103,3 +105,4 @@ For a brand-new empty schema using SQLcl / SQL\*Plus:
 | `APEX_PAGE_121_DOCUMENT_DETAIL_GUIDE.md` | Setup guide for Page 121 (Document Detail & Approval Action Bar) |
 | `APEX_PAGE_130_MY_INBOX_GUIDE.md` | Setup guide for Page 130 (My Work Inbox) |
 | `APEX_PAGE_133_DOCUMENT_TRACKING_GUIDE.md` | Setup guide for Page 133 (Document List & Live Tracking Studio) |
+| `APEX_PAGE_150_PRINT_SHEET_GUIDE.md` | Setup guide for Page 150 (Official Printable Approval Sheet) |
