@@ -1,0 +1,186 @@
+/* Page 133 - Document List & Live Tracking Studio (Oracle APEX 21.2) - Scoped under #df-tr-root */
+#df-tr-root {
+  --bg: #f8fafc; --sf: #fff; --sf2: #f1f5f9; --bd: #e2e8f0; --bds: #cbd5e1;
+  --tx: #0f172a; --mu: #64748b; --pr: #2563eb; --prh: #1d4ed8; --prs: #eff6ff;
+  --em: #059669; --ems: #ecfdf5; --am: #d97706; --ams: #fffbeb;
+  --rs: #dc2626; --rss: #fef2f2; --in: #4f46e5; --ins: #eef2ff;
+  --cy: #0284c7; --cys: #f0f9ff; --vi: #7c3aed; --vis: #f5f3ff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: var(--tx); line-height: 1.45; box-sizing: border-box;
+}
+#df-tr-root *, #df-tr-root *::before, #df-tr-root *::after { box-sizing: border-box; }
+#df-tr-root a { text-decoration: none; }
+#df-tr-root .tr-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+#df-tr-root .tr-help { font-size: 11.5px; color: var(--mu); }
+#df-tr-root .tr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* Header & Buttons */
+#df-tr-root .tr-hd {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  margin-bottom: 14px; padding: 15px 20px; border: 1px solid var(--bd); border-radius: 12px;
+  background: linear-gradient(135deg, #fff 0%, #f5f9ff 100%); box-shadow: 0 2px 10px rgba(15,23,42,.04);
+}
+#df-tr-root .tr-title { margin: 0; font-size: 20px; font-weight: 700; }
+#df-tr-root .tr-sub { margin: 3px 0 0; font-size: 12.5px; color: var(--mu); }
+#df-tr-root .tr-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 13px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+  cursor: pointer; border: 1px solid var(--bds); background: var(--sf); color: var(--tx); white-space: nowrap;
+}
+#df-tr-root .tr-btn:hover { background: var(--sf2); }
+#df-tr-root .tr-btn-pr { background: var(--pr); border-color: var(--pr); color: #fff; }
+#df-tr-root .tr-btn-pr:hover { background: var(--prh); color: #fff; }
+#df-tr-root .tr-btn-ins { background: var(--ins); border-color: #c7d2fe; color: var(--in); }
+#df-tr-root .tr-btn-wn { background: var(--ams); border-color: #fde68a; color: #b45309; }
+#df-tr-root .tr-btn-gh { background: transparent; border-color: transparent; color: var(--mu); }
+#df-tr-root .tr-btn-xs { height: 27px; padding: 0 9px; font-size: 11.5px; border-radius: 6px; }
+
+/* Badges & Alerts */
+#df-tr-root .tr-b {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+  border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; border: 1px solid transparent;
+}
+#df-tr-root .tr-b-pr { background: var(--prs); color: var(--pr); border-color: #bfdbfe; }
+#df-tr-root .tr-b-in { background: var(--ins); color: var(--in); border-color: #c7d2fe; }
+#df-tr-root .tr-b-vi { background: var(--vis); color: var(--vi); border-color: #ddd6fe; }
+#df-tr-root .tr-b-ok { background: var(--ems); color: var(--em); border-color: #a7f3d0; }
+#df-tr-root .tr-b-wn { background: var(--ams); color: #b45309; border-color: #fde68a; }
+#df-tr-root .tr-b-er { background: var(--rss); color: var(--rs); border-color: #fecaca; }
+#df-tr-root .tr-b-mu { background: var(--sf2); color: var(--mu); border-color: var(--bd); }
+#df-tr-root .tr-code {
+  display: inline-block; padding: 2px 7px; border-radius: 6px; background: var(--sf2);
+  border: 1px solid var(--bd); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; font-weight: 700;
+}
+#df-tr-root .tr-alert {
+  display: none; align-items: center; gap: 9px; padding: 10px 14px; border-radius: 9px;
+  font-size: 12.5px; font-weight: 500; margin-bottom: 12px; border: 1px solid transparent;
+}
+#df-tr-root .tr-alert.show { display: flex; }
+#df-tr-root .tr-alert-err { background: var(--rss); border-color: #fecaca; color: #991b1b; }
+
+/* KPI Strip */
+#df-tr-root .tr-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+#df-tr-root .tr-kpi {
+  background: var(--sf); border: 1px solid var(--bd); border-radius: 12px; padding: 13px 16px;
+  display: flex; align-items: center; justify-content: space-between; cursor: pointer; transition: border-color .15s;
+}
+#df-tr-root .tr-kpi:hover { border-color: #93c5fd; }
+#df-tr-root .tr-kpi-l { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--mu); }
+#df-tr-root .tr-kpi-v { font-size: 22px; font-weight: 800; margin-top: 2px; }
+#df-tr-root .tr-kpi-ic { width: 38px; height: 38px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; }
+
+/* Tabs, Filters, Inputs */
+#df-tr-root .tr-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px;
+}
+#df-tr-root .tr-tabs { display: inline-flex; background: var(--sf2); border: 1px solid var(--bd); padding: 3px; border-radius: 10px; gap: 3px; }
+#df-tr-root .tr-tab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 7px;
+  border: 0; background: transparent; color: var(--mu); font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+#df-tr-root .tr-tab.active { background: var(--sf); color: var(--tx); box-shadow: 0 1px 3px rgba(15,23,42,.08); }
+#df-tr-root .tr-in, #df-tr-root .tr-sel {
+  height: 34px; padding: 0 10px; border: 1px solid var(--bds); border-radius: 8px;
+  background: var(--sf); color: var(--tx); font-size: 12.5px; font-family: inherit;
+}
+#df-tr-root .tr-pills-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px;
+}
+#df-tr-root .tr-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+#df-tr-root .tr-pill {
+  padding: 4px 11px; border-radius: 999px; border: 1px solid var(--bd); background: var(--sf);
+  font-size: 11.5px; font-weight: 600; color: var(--mu); cursor: pointer;
+}
+#df-tr-root .tr-pill.active { background: var(--prs); border-color: #93c5fd; color: var(--pr); }
+
+/* Table */
+#df-tr-root .tr-pane { background: var(--sf); border: 1px solid var(--bd); border-radius: 12px; overflow: hidden; }
+#df-tr-root .tr-tbl-wrap { width: 100%; overflow-x: auto; }
+#df-tr-root .tr-tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+#df-tr-root .tr-tbl th {
+  background: #f8fafc; padding: 10px 12px; text-align: left; font-size: 11.5px; font-weight: 700;
+  color: var(--mu); border-bottom: 1px solid var(--bd); white-space: nowrap;
+}
+#df-tr-root .tr-tbl td { padding: 11px 12px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+#df-tr-root .tr-tbl tbody tr { cursor: pointer; transition: background .12s; }
+#df-tr-root .tr-tbl tbody tr:hover { background: #f8fbff; }
+#df-tr-root .tr-tbl tbody tr.tr-row-act { background: #fffdf5; }
+#df-tr-root .tr-subj { font-weight: 700; font-size: 13px; color: var(--tx); margin-top: 2px; }
+#df-tr-root .tr-empty { padding: 34px 16px; text-align: center; color: var(--mu); font-size: 13px; }
+
+/* Progress Bar & Wait Pill */
+#df-tr-root .tr-prog { width: 100%; height: 6px; border-radius: 999px; background: var(--sf2); overflow: hidden; margin-top: 4px; }
+#df-tr-root .tr-prog-bar { height: 100%; border-radius: 999px; background: var(--pr); transition: width .2s; }
+#df-tr-root .tr-prog-bar.ok { background: var(--em); }
+#df-tr-root .tr-prog-bar.wn { background: var(--am); }
+#df-tr-root .tr-wait-ok { color: var(--em); font-weight: 700; }
+#df-tr-root .tr-wait-wn { color: #b45309; font-weight: 700; }
+#df-tr-root .tr-wait-er { color: var(--rs); font-weight: 700; }
+
+/* Slide-over Tracking Drawer */
+#df-tr-root .tr-bdp { display: none; position: fixed; inset: 0; background: rgba(15,23,42,.42); z-index: 9990; }
+#df-tr-root .tr-bdp.open { display: block; }
+#df-tr-root .tr-drw {
+  position: fixed; top: 0; right: -580px; width: min(560px, 96vw); height: 100vh;
+  background: var(--sf); z-index: 9995; box-shadow: -8px 0 32px rgba(15,23,42,.2);
+  display: flex; flex-direction: column; transition: right .2s ease;
+}
+#df-tr-root .tr-drw.open { right: 0; }
+#df-tr-root .tr-drw-hd {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 14px 18px; border-bottom: 1px solid var(--bd); background: #fbfdff;
+}
+#df-tr-root .tr-d-subj { font-size: 14.5px; font-weight: 700; margin-top: 4px; }
+#df-tr-root .tr-d-banner {
+  padding: 11px 18px; background: #f8fafc; border-bottom: 1px solid var(--bd); font-size: 12.5px;
+}
+#df-tr-root .tr-d-tabs {
+  display: flex; gap: 4px; padding: 8px 18px 0; border-bottom: 1px solid var(--bd); background: var(--sf);
+}
+#df-tr-root .tr-d-tab {
+  padding: 7px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent;
+  font-size: 12.5px; font-weight: 600; color: var(--mu); cursor: pointer;
+}
+#df-tr-root .tr-d-tab.active { color: var(--pr); border-bottom-color: var(--pr); }
+#df-tr-root .tr-drw-bd { flex: 1; overflow-y: auto; padding: 15px 18px; }
+#df-tr-root .tr-drw-ft {
+  display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px;
+  border-top: 1px solid var(--bd); background: #f8fafc;
+}
+
+/* Route Stepper inside Drawer */
+#df-tr-root .tr-stepper { display: flex; flex-direction: column; gap: 10px; }
+#df-tr-root .tr-step {
+  position: relative; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--bd); background: var(--sf);
+}
+#df-tr-root .tr-step.st-COMPLETED { border-color: #a7f3d0; background: #f0fdf9; }
+#df-tr-root .tr-step.st-ACTIVE { border: 2px solid var(--pr); background: var(--prs); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+#df-tr-root .tr-step.st-RETURNED { border-color: #fed7aa; background: #fff7ed; }
+#df-tr-root .tr-step.st-WAITING { border-style: dashed; background: #fafafa; }
+#df-tr-root .tr-step.st-CANCELLED { opacity: .55; text-decoration: line-through; }
+
+/* Timeline inside Drawer */
+#df-tr-root .tr-tl { display: flex; flex-direction: column; gap: 10px; }
+#df-tr-root .tr-tl-item {
+  padding: 10px 12px; border-radius: 9px; border: 1px solid var(--bd); background: var(--sf);
+}
+#df-tr-root .tr-tl-cmt {
+  margin-top: 6px; padding: 7px 10px; border-radius: 7px; background: #f8fafc;
+  border-left: 3px solid var(--bds); font-size: 12.5px; white-space: pre-wrap;
+}
+
+/* Details grid inside Drawer */
+#df-tr-root .tr-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+#df-tr-root .tr-meta-box { padding: 9px 11px; border: 1px solid var(--bd); border-radius: 8px; background: #fbfdff; font-size: 12.5px; }
+#df-tr-root .tr-body-box {
+  padding: 12px 14px; border: 1px solid var(--bd); border-radius: 9px; background: var(--sf);
+  font-size: 13px; line-height: 1.55; max-height: 300px; overflow-y: auto;
+}
+
+@media (max-width: 960px) {
+  #df-tr-root .tr-kpis { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 600px) {
+  #df-tr-root .tr-kpis { grid-template-columns: 1fr; }
+  #df-tr-root .tr-meta-grid { grid-template-columns: 1fr; }
+}

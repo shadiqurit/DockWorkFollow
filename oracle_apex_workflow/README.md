@@ -74,6 +74,9 @@ For a brand-new empty schema using SQLcl / SQL\*Plus:
 | `19_document_type_api.sql` | `V_DF_DOCUMENT_TYPE_ADMIN`, `V_DF_NUMBER_FORMAT_ADMIN`, `PKG_DF_DOCUMENT_TYPE_API` (Page 101) |
 | `20_role_assignment_api.sql` | `V_DF_ROLE_ADMIN`, `PKG_DF_ROLE_API` (Pages 104 & 105) |
 | `21_super_admin_delete_guards.sql` | DB-level `BEFORE DELETE` Super Admin + no-transaction guards on all `DF_*` tables |
+| `22_document_create_api.sql` | `V_DF_MY_DRAFT_LIST`, `PKG_DF_DOCUMENT_CREATE_API` (Page 120 Create/Edit Document Studio) |
+| `23_document_tracking_api.sql` | `V_DF_TRACKING_LIST`, `PKG_DF_TRACKING_API` (Page 133 Document List & Live Tracking Studio) |
+| `24_document_detail_api.sql` | `PKG_DF_DOCUMENT_DETAIL_API` (Page 121 Document Detail & Approval Action Bar) |
 | `apex_page_101_document_types/` | Modular HTML/CSS/JS/AJAX for Page 101 (Document Types & Number Formats) |
 | `apex_page_103_items_experts/` | Modular HTML/CSS/JS/AJAX for Page 103 (Items & Item Experts) |
 | `apex_pages_104_105_roles/` | Modular HTML/CSS/JS/AJAX for Pages 104 & 105 (Roles & Role Assignments) |
@@ -81,6 +84,9 @@ For a brand-new empty schema using SQLcl / SQL\*Plus:
 | `apex_page_109_workflow/` | Modular HTML/CSS/JS/AJAX for Page 109 |
 | `apex_page_111_workflow_steps/` | Modular HTML/CSS/JS/AJAX for Page 111 (Steps & Conditions) |
 | `apex_page_113_route_preview/` | Modular HTML/CSS/JS/AJAX for Page 113 (Route Preview & Simulator) |
+| `apex_page_120_document_create/` | Modular HTML/CSS/JS/AJAX for Page 120 (Create / Edit Document Studio) |
+| `apex_page_121_document_detail/` | Modular HTML/CSS/JS/AJAX for Page 121 (Document Detail & Approval Action Bar) |
+| `apex_page_133_document_tracking/` | Modular HTML/CSS/JS/AJAX for Page 133 (Document List & Live Tracking Studio) |
 | `APEX_PAGE_DESIGN.md` | Full APEX application design (Pages 1–151) |
 | `APEX_PAGE_101_DOCUMENT_TYPES_GUIDE.md` | Setup guide for Page 101 (Document Types & Number Formats) |
 | `APEX_PAGE_103_ITEMS_EXPERTS_GUIDE.md` | Setup guide for Page 103 (Items & Item Experts) |
@@ -88,3 +94,6 @@ For a brand-new empty schema using SQLcl / SQL\*Plus:
 | `APEX_PAGE_106_108_APPROVAL_POLICY_GUIDE.md` | Setup guide for Pages 106 & 108 |
 | `APEX_PAGE_109_WORKFLOW_GUIDE.md` | Setup guide for Page 109 |
 | `APEX_PAGE_111_113_STEPS_PREVIEW_GUIDE.md` | Setup guide for Pages 111 & 113 |
+| `APEX_PAGE_120_DOCUMENT_CREATE_GUIDE.md` | Setup guide for Page 120 (Create / Edit Document Studio) |
+| `APEX_PAGE_121_DOCUMENT_DETAIL_GUIDE.md` | Setup guide for Page 121 (Document Detail & Approval Action Bar) |
+| `APEX_PAGE_133_DOCUMENT_TRACKING_GUIDE.md` | Setup guide for Page 133 (Document List & Live Tracking Studio) |

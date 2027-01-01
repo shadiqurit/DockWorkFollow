@@ -35,9 +35,15 @@ prompt [14/16] Document Types and Number Formats API (Page 101)
 @@19_document_type_api.sql
 prompt [15/17] Roles and Role Assignments API (Pages 104/105)
 @@20_role_assignment_api.sql
-prompt [16/17] Super Admin delete guard triggers (all DF_* tables)
+prompt [16/18] Super Admin delete guard triggers (all DF_* tables)
 @@21_super_admin_delete_guards.sql
-prompt [17/17] Compile validation
+prompt [17/19] Document Create / Edit Studio API (Page 120)
+@@22_document_create_api.sql
+prompt [18/20] Document List and Live Tracking API (Page 133)
+@@23_document_tracking_api.sql
+prompt [19/20] Document Detail and Approval Action Bar API (Page 121)
+@@24_document_detail_api.sql
+prompt [20/20] Compile validation
 @@12_validate_install.sql
 
 prompt Installation completed successfully.
