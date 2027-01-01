@@ -126,8 +126,17 @@ var DFPrintSheetPage = (function () {
     });
   }
 
+  function resolveLogoUrl() {
+    var cfgUrl = S.cfg && S.cfg.logoUrl ? String(S.cfg.logoUrl).trim() : "";
+    if (cfgUrl && cfgUrl.indexOf("#APP_FILES#") === -1) return cfgUrl;
+    var rootEl = $("df-pr-root");
+    var dataUrl = rootEl ? String(rootEl.getAttribute("data-logo-url") || "").trim() : "";
+    if (dataUrl) return dataUrl;
+    return cfgUrl;
+  }
+
   function buildLogoHtml(d) {
-    var logoUrl = S.cfg && S.cfg.logoUrl ? String(S.cfg.logoUrl).trim() : "";
+    var logoUrl = resolveLogoUrl();
     var mono = esc(getMonogram(d.company_name, d.company_code));
     var badge = '<div class="pr-logo-badge">' + mono + "</div>";
     if (!logoUrl) return badge;
@@ -361,16 +370,49 @@ var DFPrintSheetPage = (function () {
     return tags;
   }
 
+  function imageToDataUrl(img) {
+    try {
+      if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return null;
+      var canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      var ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      return canvas.toDataURL("image/png");
+    } catch (e) {
+      return null;
+    }
+  }
+
   function buildIsolatedPrintHtml() {
     var sheetEl = $("pr-sheet");
     if (!sheetEl) return "";
+
+    // Clone the sheet and embed loaded images as inline data URLs (or absolute URLs)
+    // so the isolated print popup / PDF always displays the logo reliably.
+    var clone = sheetEl.cloneNode(true);
+    var liveImgs = sheetEl.querySelectorAll("img");
+    var cloneImgs = clone.querySelectorAll("img");
+    for (var i = 0; i < cloneImgs.length; i++) {
+      var liveImg = liveImgs[i];
+      var cloneImg = cloneImgs[i];
+      if (!liveImg) continue;
+      var dataUri = imageToDataUrl(liveImg);
+      if (dataUri) {
+        cloneImg.setAttribute("src", dataUri);
+        cloneImg.removeAttribute("onerror");
+      } else if (liveImg.src) {
+        cloneImg.setAttribute("src", liveImg.src);
+      }
+    }
+
     var d = S.sheet || {};
     var safeTitle = (d.document_no ? d.document_no + " - " : "") + (d.subject || "Official Document");
     return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
       "<title>" + esc(safeTitle) + "</title>" +
       collectPrintHeadTags() +
       "</head><body>" +
-      '<div id="df-pr-root">' + sheetEl.outerHTML + "</div>" +
+      '<div id="df-pr-root">' + clone.outerHTML + "</div>" +
       "</body></html>";
   }
 

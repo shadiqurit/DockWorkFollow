@@ -11,6 +11,8 @@
 declare
     l_doc_id    number := to_number(nullif(trim(v('P150_DOCUMENT_ID')), ''));
     l_ver_no    number := to_number(nullif(trim(v('P150_VERSION_NO')), ''));
+    l_app_files varchar2(1000) := v('APP_FILES');
+    l_logo_url  varchar2(1200) := case when l_app_files is not null then l_app_files || 'icon.png' else null end;
     l_json_clob clob;
 begin
     l_json_clob := pkg_df_print_api.get_page_bootstrap_json(
@@ -18,7 +20,7 @@ begin
         p_version_no  => l_ver_no
     );
 
-    sys.htp.p('<div id="df-pr-root" data-page="150">');
+    sys.htp.p('<div id="df-pr-root" data-page="150" data-logo-url="' || apex_escape.html_attribute(l_logo_url) || '">');
     sys.htp.p('<script type="application/json" id="df-pr-init-data">');
     pkg_df_print_api.emit_clob(l_json_clob);
     sys.htp.p('</script>');
