@@ -19,10 +19,10 @@ select object_name, object_type, status
 
 ## 2. Upload Your Company Logo (Optional)
 
-1. Go to **Shared Components → Static Application Files → Upload File** and upload your company logo (for example, `company_logo.png`).
-2. In **`p150_print_sheet_init.js`**, set:
+1. Go to **Shared Components → Static Application Files → Upload File** and upload your company logo as `icon.png`.
+2. In **`p150_print_sheet_init.js`**, `logoUrl` is configured to:
    ```javascript
-   logoUrl: "#APP_FILES#company_logo.png"
+   logoUrl: "#APP_FILES#icon.png"
    ```
    *(If left empty or if the image is not uploaded yet, a clean corporate monogram badge is rendered automatically.)*
 

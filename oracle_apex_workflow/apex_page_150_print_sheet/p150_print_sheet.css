@@ -555,6 +555,8 @@
 
 #df-pr-root .pr-act-pill.act-approved { background: var(--em-bg); color: var(--em); border-color: var(--em-bd); }
 #df-pr-root .pr-act-pill.act-forwarded { background: var(--bl-bg); color: var(--bl); border-color: var(--bl-bd); }
+#df-pr-root .pr-act-pill.act-review-req { background: #ecfeff; color: #0e7490; border-color: #a5f3fc; }
+#df-pr-root .pr-act-pill.act-reviewed { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
 #df-pr-root .pr-act-pill.act-created { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
 #df-pr-root .pr-act-pill.act-returned { background: var(--am-bg); color: var(--am); border-color: var(--am-bd); }
 #df-pr-root .pr-act-pill.act-rejected { background: var(--rs-bg); color: var(--rs); border-color: var(--rs-bd); }
@@ -773,10 +775,15 @@
   }
 
   header.t-Header,
+  .t-Header,
   .t-Body-nav,
   .t-Body-title,
+  .t-BreadcrumbRegion,
   .t-Footer,
   .t-Body-actions,
+  .t-Body-side,
+  #apexDevToolbar,
+  .a-DevToolbar,
   #df-pr-root .pr-no-print {
     display: none !important;
   }

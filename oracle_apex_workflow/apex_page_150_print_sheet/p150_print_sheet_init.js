@@ -8,7 +8,7 @@
    ============================================================================ */
 
 DFPrintSheetPage.init({
-  logoUrl: "",             // e.g. "#APP_FILES#company_logo.png"
+  logoUrl: "#APP_FILES#icon.png",
   defaultStyle: "modern",  // "modern" (Clean Executive) or "classic" (Traditional Serif)
   callbacks: {
     loadVersion: "LOAD_VERSION"

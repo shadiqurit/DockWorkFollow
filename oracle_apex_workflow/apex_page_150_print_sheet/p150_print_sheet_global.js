@@ -51,6 +51,34 @@ var DFPrintSheetPage = (function () {
     return letters.join("") || "DF";
   }
 
+  function filterOfficialActions(hist) {
+    var allowed = {
+      CREATED: 1,
+      FORWARDED: 1,
+      RECOMMENDED: 1,
+      APPROVED: 1,
+      RETURNED: 1,
+      RESUBMITTED: 1,
+      REJECTED: 1,
+      CANCELLED: 1,
+      REVIEW_REQUESTED: 1,
+      REVIEWED: 1
+    };
+    var out = [];
+    var seenCreated = false;
+    for (var i = 0; i < (hist || []).length; i++) {
+      var item = hist[i];
+      var code = String(item.action || "").trim().toUpperCase();
+      if (!allowed[code]) continue;
+      if (code === "CREATED") {
+        if (seenCreated) continue;
+        seenCreated = true;
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
   function formatActionMeta(rawAction) {
     var code = String(rawAction || "").trim().toUpperCase();
     if (code === "APPROVE" || code === "APPROVED" || code === "FINAL_APPROVE") {
@@ -61,6 +89,12 @@ var DFPrintSheetPage = (function () {
     }
     if (code === "RECOMMEND" || code === "RECOMMENDED") {
       return { label: "Recommended", cls: "act-forwarded" };
+    }
+    if (code === "REVIEW_REQUESTED") {
+      return { label: "Sent for Review", cls: "act-review-req" };
+    }
+    if (code === "REVIEW" || code === "REVIEWED") {
+      return { label: "Reviewed", cls: "act-reviewed" };
     }
     if (code === "CREATE" || code === "CREATED" || code === "SUBMIT" || code === "SUBMITTED" || code === "INITIATE") {
       return { label: "Created", cls: "act-created" };
@@ -208,7 +242,7 @@ var DFPrintSheetPage = (function () {
     }
 
     // Action Taken By Table (Matches PDF 4-column structure: Name | Designation | Remarks | Action)
-    var hist = d.history || [];
+    var hist = filterOfficialActions(d.history || []);
     if (showLog && hist.length) {
       bodyHtml += '<div class="pr-action-section' + (actBreak ? " pr-page-break" : "") + '">';
       bodyHtml += '<div class="pr-sec-title"><span>Action taken by :</span><span class="pr-sec-sub">' + hist.length + " record(s)</span></div>";
@@ -300,6 +334,127 @@ var DFPrintSheetPage = (function () {
     sel.value = String(d.selected_version_no);
   }
 
+  function collectPrintHeadTags() {
+    var tags = '<base href="' + esc(window.location.href) + '">';
+    var links = document.querySelectorAll('link[rel="stylesheet"]');
+    for (var i = 0; i < links.length; i++) {
+      var href = links[i].getAttribute("href") || "";
+      if (href.toLowerCase().indexOf("p150_print_sheet") !== -1) {
+        tags += '<link rel="stylesheet" href="' + esc(links[i].href) + '">';
+      }
+    }
+    var styles = document.querySelectorAll("style");
+    for (var j = 0; j < styles.length; j++) {
+      var cssText = styles[j].textContent || "";
+      if (cssText.indexOf("#df-pr-root") !== -1) {
+        tags += "<style>" + cssText + "</style>";
+      }
+    }
+    tags += "<style>" +
+      "html, body { margin: 0; padding: 0; background: #ffffff; }" +
+      "#df-pr-root { padding: 0 !important; margin: 0 !important; background: #ffffff !important; }" +
+      "#df-pr-root .pr-sheet { width: 100% !important; max-width: 100% !important; min-height: auto !important; margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }" +
+      "#df-pr-root .pr-frame > thead { display: table-header-group; }" +
+      "#df-pr-root .pr-frame > tfoot { display: table-footer-group; }" +
+      "@page { size: A4 portrait; margin: 12mm 14mm; }" +
+      "</style>";
+    return tags;
+  }
+
+  function buildIsolatedPrintHtml() {
+    var sheetEl = $("pr-sheet");
+    if (!sheetEl) return "";
+    var d = S.sheet || {};
+    var safeTitle = (d.document_no ? d.document_no + " - " : "") + (d.subject || "Official Document");
+    return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
+      "<title>" + esc(safeTitle) + "</title>" +
+      collectPrintHeadTags() +
+      "</head><body>" +
+      '<div id="df-pr-root">' + sheetEl.outerHTML + "</div>" +
+      "</body></html>";
+  }
+
+  function triggerWindowPrint(win, onDone) {
+    var started = false;
+    var finished = false;
+    function cleanup() {
+      if (finished) return;
+      finished = true;
+      if (typeof onDone === "function") onDone();
+    }
+
+    function doPrint() {
+      if (started) return;
+      started = true;
+      try {
+        win.focus();
+        win.onafterprint = cleanup;
+        win.print();
+      } catch (e) {
+        cleanup();
+      }
+    }
+
+    // Wait for logo/body images to finish loading before opening print dialog
+    var imgs = win.document ? win.document.images : [];
+    var pending = 0;
+    for (var i = 0; i < imgs.length; i++) {
+      if (!imgs[i].complete) {
+        pending++;
+        imgs[i].addEventListener("load", function () { if (--pending <= 0) doPrint(); });
+        imgs[i].addEventListener("error", function () { if (--pending <= 0) doPrint(); });
+      }
+    }
+    if (pending === 0) {
+      setTimeout(doPrint, 120);
+    } else {
+      setTimeout(doPrint, 1500);
+    }
+  }
+
+  function printViaIframe(html) {
+    var iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    iframe.style.visibility = "hidden";
+    document.body.appendChild(iframe);
+
+    var doc = iframe.contentWindow.document;
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    triggerWindowPrint(iframe.contentWindow, function () {
+      setTimeout(function () {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 300);
+    });
+  }
+
+  function printSheetOnly() {
+    var html = buildIsolatedPrintHtml();
+    if (!html) return;
+
+    var printWindow = window.open("", "_blank", "width=900,height=1050");
+    if (!printWindow || printWindow.closed || typeof printWindow.document === "undefined") {
+      // Fallback when browser blocks popups: still prints ONLY the letter via hidden iframe
+      printViaIframe(html);
+      return;
+    }
+
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+
+    triggerWindowPrint(printWindow, function () {
+      try { printWindow.close(); } catch (e) {}
+    });
+  }
+
   function init(cfg) {
     S.cfg = cfg || { callbacks: {} };
     var el = $("df-pr-init-data");
@@ -335,7 +490,7 @@ var DFPrintSheetPage = (function () {
     populateVersionSelect();
     renderSheet();
 
-    $("pr-btn-print").addEventListener("click", function () { window.print(); });
+    $("pr-btn-print").addEventListener("click", printSheetOnly);
     ["pr-style-sel", "pr-opt-meta", "pr-opt-att", "pr-opt-sig", "pr-opt-log", "pr-opt-break", "pr-opt-compact"].forEach(function (id) {
       var ctrl = $(id);
       if (ctrl) ctrl.addEventListener("change", renderSheet);
@@ -351,5 +506,5 @@ var DFPrintSheetPage = (function () {
     });
   }
 
-  return { init: init };
+  return { init: init, print: printSheetOnly };
 })();

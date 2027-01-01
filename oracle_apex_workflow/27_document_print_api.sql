@@ -305,23 +305,56 @@ create or replace package body pkg_df_print_api as
         end loop;
         apex_json.close_array;
 
-        -- Chronological Approval and Action Trail (replaces legacy L0-L12 UNION ALL)
+        -- Official Action Taken Trail (Created once + Approval Flow + Review only; excludes UPDATED/SUBMITTED/distribution noise)
         apex_json.open_array('history');
         for h in (
-            select e.employee_code,
-                   e.employee_name,
-                   e.designation_name,
-                   e.department_name,
-                   r.step_name,
-                   h.comments,
-                   h.action_type,
-                   to_char(h.action_at, 'DD-Mon-YYYY HH24:MI') action_date,
-                   to_char(h.action_at, 'DD Mon YYYY HH:MI AM') action_date_12h
-              from df_action_history h
-              left join df_document_route r on r.route_id = h.route_id
-              left join v_df_employee e on e.employee_id = h.action_by_emp_id
-             where h.document_id = p_document_id
-             order by h.action_at asc, h.action_id asc
+            select employee_code,
+                   employee_name,
+                   designation_name,
+                   department_name,
+                   step_name,
+                   comments,
+                   action_type,
+                   action_date,
+                   action_date_12h
+              from (
+                    select e.employee_code,
+                           e.employee_name,
+                           e.designation_name,
+                           e.department_name,
+                           r.step_name,
+                           h.comments,
+                           upper(trim(h.action_type)) action_type,
+                           h.action_at,
+                           h.action_id,
+                           to_char(h.action_at, 'DD-Mon-YYYY HH24:MI') action_date,
+                           to_char(h.action_at, 'DD Mon YYYY HH:MI AM') action_date_12h,
+                           row_number() over (
+                               partition by case
+                                                when upper(trim(h.action_type)) = 'CREATED' then 'CREATED'
+                                                else to_char(h.action_id)
+                                            end
+                               order by h.action_at asc, h.action_id asc
+                           ) rn
+                      from df_action_history h
+                      left join df_document_route r on r.route_id = h.route_id
+                      left join v_df_employee e on e.employee_id = h.action_by_emp_id
+                     where h.document_id = p_document_id
+                       and upper(trim(h.action_type)) in (
+                           'CREATED',
+                           'FORWARDED',
+                           'RECOMMENDED',
+                           'APPROVED',
+                           'RETURNED',
+                           'RESUBMITTED',
+                           'REJECTED',
+                           'CANCELLED',
+                           'REVIEW_REQUESTED',
+                           'REVIEWED'
+                       )
+                   )
+             where rn = 1
+             order by action_at asc, action_id asc
         ) loop
             apex_json.open_object;
             apex_json.write('employee_code',    h.employee_code);
