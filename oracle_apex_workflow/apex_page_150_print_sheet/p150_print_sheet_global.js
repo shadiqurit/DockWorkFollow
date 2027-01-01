@@ -1,5 +1,5 @@
 /* ============================================================================
-   Page 150 - Official Printable Approval Sheet (Global Module)
+   Page 150 - Official Printable Document & Approval Sheet (Global Module)
    Load via: Page 150 -> JavaScript -> Function and Global Variable Declaration
              OR Static Application File (#APP_FILES#p150_print_sheet_global.js)
    ============================================================================ */
@@ -39,6 +39,44 @@ var DFPrintSheetPage = (function () {
     return (n / 1048576).toFixed(2) + " MB";
   }
 
+  function getMonogram(companyName, companyCode) {
+    if (companyCode && companyCode.length <= 4) return companyCode.toUpperCase();
+    var words = String(companyName || "DF").replace(/[^A-Za-z0-9\s]/g, "").trim().split(/\s+/);
+    var skip = { THE: 1, OF: 1, AND: 1, PLC: 1, LTD: 1, LIMITED: 1 };
+    var letters = [];
+    for (var i = 0; i < words.length && letters.length < 2; i++) {
+      var w = words[i].toUpperCase();
+      if (w && !skip[w]) letters.push(w.charAt(0));
+    }
+    return letters.join("") || "DF";
+  }
+
+  function formatActionMeta(rawAction) {
+    var code = String(rawAction || "").trim().toUpperCase();
+    if (code === "APPROVE" || code === "APPROVED" || code === "FINAL_APPROVE") {
+      return { label: "Approved", cls: "act-approved" };
+    }
+    if (code === "FORWARD" || code === "FORWARDED" || code === "VERIFY" || code === "VERIFIED" || code === "CHECK" || code === "CHECKED") {
+      return { label: "Forwarded", cls: "act-forwarded" };
+    }
+    if (code === "RECOMMEND" || code === "RECOMMENDED") {
+      return { label: "Recommended", cls: "act-forwarded" };
+    }
+    if (code === "CREATE" || code === "CREATED" || code === "SUBMIT" || code === "SUBMITTED" || code === "INITIATE") {
+      return { label: "Created", cls: "act-created" };
+    }
+    if (code === "RETURN" || code === "RETURNED" || code === "RESUBMIT" || code === "RESUBMITTED") {
+      return { label: code.indexOf("RESUB") === 0 ? "Resubmitted" : "Returned", cls: "act-returned" };
+    }
+    if (code === "REJECT" || code === "REJECTED" || code === "CANCEL" || code === "CANCELLED") {
+      return { label: code.indexOf("CAN") === 0 ? "Cancelled" : "Rejected", cls: "act-rejected" };
+    }
+    var pretty = code
+      ? code.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, function (c) { return c.toUpperCase(); })
+      : "-";
+    return { label: pretty, cls: "act-created" };
+  }
+
   function callAjax(name, data) {
     return new Promise(function (resolve, reject) {
       apex.server.process(name, data || {}, {
@@ -54,71 +92,98 @@ var DFPrintSheetPage = (function () {
     });
   }
 
+  function buildLogoHtml(d) {
+    var logoUrl = S.cfg && S.cfg.logoUrl ? String(S.cfg.logoUrl).trim() : "";
+    var mono = esc(getMonogram(d.company_name, d.company_code));
+    var badge = '<div class="pr-logo-badge">' + mono + "</div>";
+    if (!logoUrl) return badge;
+    return '<img class="pr-logo-img" src="' + esc(logoUrl) + '" alt="Company Logo" ' +
+      'onerror="this.style.display=\'none\';if(this.nextElementSibling){this.nextElementSibling.style.display=\'flex\';}">' +
+      '<div class="pr-logo-badge" style="display:none;">' + mono + "</div>";
+  }
+
   function renderSheet() {
     var d = S.sheet;
     if (!d) return;
 
-    var showAtt = $("pr-opt-att").checked;
-    var showLog = $("pr-opt-log").checked;
-    var compact = $("pr-opt-compact").checked;
+    var styleMode = $("pr-style-sel") ? $("pr-style-sel").value : "modern";
+    var showMeta  = $("pr-opt-meta") ? $("pr-opt-meta").checked : false;
+    var showAtt   = $("pr-opt-att") ? $("pr-opt-att").checked : true;
+    var showSig   = $("pr-opt-sig") ? $("pr-opt-sig").checked : false;
+    var showLog   = $("pr-opt-log") ? $("pr-opt-log").checked : true;
+    var actBreak  = $("pr-opt-break") ? $("pr-opt-break").checked : false;
+    var compact   = $("pr-opt-compact") ? $("pr-opt-compact").checked : false;
 
     var sheetEl = $("pr-sheet");
-    sheetEl.className = "pr-sheet" + (compact ? " compact" : "");
+    sheetEl.className = "pr-sheet style-" + styleMode + (compact ? " compact" : "");
 
-    var html = "";
+    var companyAddr = d.company_address || [d.unit_name, d.location_name].filter(Boolean).join(", ");
+    var displayDate = d.document_date_long || d.document_date || "";
 
-    // 1. Corporate Letterhead
-    html += '<div class="pr-letterhead">' +
-      "<div>" +
-        '<div class="pr-co-name">' + esc(d.company_name || "Document Approval System") + "</div>" +
-        '<div class="pr-co-sub">' +
-          [d.unit_name, d.location_name, d.department_name].filter(Boolean).map(esc).join(" &middot; ") +
+    // 1. Repeatable Corporate Letterhead (inside <thead> so it repeats on every printed page)
+    var theadHtml = '<thead><tr><td>' +
+      '<div class="pr-letterhead">' +
+        '<div class="pr-logo-wrap">' + buildLogoHtml(d) + "</div>" +
+        '<div class="pr-co-center">' +
+          '<div class="pr-co-name">' + esc(d.company_name || "Document Approval System") + "</div>" +
+          (companyAddr ? '<div class="pr-co-addr">' + esc(companyAddr) + "</div>" : "") +
+          (d.department_name ? '<div class="pr-co-dept">' + esc(d.department_name) + "</div>" : "") +
         "</div>" +
-        '<div class="pr-doc-type">' + esc(d.type_name) + " — Official Approval Sheet</div>" +
+        '<div class="pr-lh-right">' +
+          (styleMode === "modern" && d.current_status
+            ? '<div class="pr-stamp st-' + esc(d.current_status) + '">' + esc((d.current_status || "").replace(/_/g, " ")) + "</div>"
+            : "") +
+        "</div>" +
       "</div>" +
-      '<div style="text-align:right;">' +
-        '<div class="pr-stamp st-' + esc(d.current_status) + '">' + esc((d.current_status || "").replace(/_/g, " ")) + "</div>" +
-        '<div class="pr-mono" style="margin-top:6px;font-weight:700;">' + esc(d.document_no) + "</div>" +
-        '<div class="pr-co-sub">Version ' + esc(d.selected_version_no) + " &middot; Date: " + esc(d.document_date) + "</div>" +
-      "</div>" +
+    "</td></tr></thead>";
+
+    // 2. Main Document Body Content
+    var bodyHtml = "";
+
+    // Document Reference Strip: Left = Doc No, Center = Underlined Doc Type, Right = Date
+    bodyHtml += '<div class="pr-ref-bar">' +
+      '<div class="pr-ref-no pr-mono">' + esc(d.document_no) + "</div>" +
+      '<div class="pr-doc-type-title">' + esc(d.type_name || "Official Document") + "</div>" +
+      '<div class="pr-ref-date">Date : <strong>' + esc(displayDate) + "</strong></div>" +
     "</div>";
 
-    // 2. Structured Metadata Table
-    html += '<table class="pr-meta-tbl">' +
-      "<tr><th>Document No</th><td class=\"pr-mono\" style=\"font-weight:700;\">" + esc(d.document_no) + "</td>" +
-          "<th>Document Date</th><td>" + esc(d.document_date) + "</td></tr>" +
-      "<tr><th>Initiated By</th><td><strong>" + esc(d.creator_name || "-") + "</strong> (" + esc(d.creator_emp_code || "-") + ")" +
-          (d.creator_designation ? " — " + esc(d.creator_designation) : "") + "</td>" +
-          "<th>Department</th><td>" + esc(d.department_name || "-") + "</td></tr>" +
-      "<tr><th>Company / Unit</th><td>" + esc(d.company_name || d.company_code || "-") + (d.unit_name ? " / " + esc(d.unit_name) : "") + "</td>" +
-          "<th>Location</th><td>" + esc(d.location_name || "-") + "</td></tr>" +
-      "<tr><th>Priority / Access</th><td>" + esc(d.priority_code) + " &middot; " + esc(d.confidentiality_level) + "</td>" +
-          "<th>Submitted / Approved</th><td>" + esc(d.submitted_at || "-") + (d.approved_at ? " / " + esc(d.approved_at) : "") + "</td></tr>" +
-    "</table>";
+    // Optional Extended Metadata Table
+    if (showMeta) {
+      bodyHtml += '<table class="pr-meta-tbl">' +
+        "<tr><th>Initiated By</th><td><strong>" + esc(d.creator_name || "-") + "</strong>" +
+          (d.creator_emp_code ? " (" + esc(d.creator_emp_code) + ")" : "") +
+          (d.creator_designation ? " &mdash; " + esc(d.creator_designation) : "") + "</td>" +
+          "<th>Version / Status</th><td>v" + esc(d.selected_version_no) + " &middot; " + esc((d.current_status || "").replace(/_/g, " ")) + "</td></tr>" +
+        "<tr><th>Unit / Location</th><td>" + esc([d.unit_name, d.location_name].filter(Boolean).join(" / ") || "-") + "</td>" +
+          "<th>Priority / Access</th><td>" + esc(d.priority_code || "-") + " &middot; " + esc(d.confidentiality_level || "-") + "</td></tr>" +
+      "</table>";
+    }
 
-    // 3. Subject & Narrative Body
-    html += '<div class="pr-subj-bar">Subject: ' + esc(d.subject) + "</div>";
-    html += '<div class="pr-sec-title">1. Document Details / Narrative</div>';
-    html += '<div class="pr-body">' + (d.body_clob || "<em>No narrative body recorded.</em>") + "</div>";
+    // Subject Banner
+    bodyHtml += '<div class="pr-subj-bar"><span class="pr-subj-lbl">Subject :</span> ' + esc(d.subject) + "</div>";
 
-    // 4. Procurement Summary & Line Items
+    // Rich Narrative Body
+    bodyHtml += '<div class="pr-body">' + (d.body_clob || "<em>No document content recorded.</em>") + "</div>";
+
+    // Procurement Summary & Line Items (for Purchase documents)
     if (d.is_purchase_yn === "Y") {
       var p = d.purchase || {};
       var lines = d.purchase_items || [];
-      html += '<div class="pr-sec-title">2. Procurement &amp; Financial Summary</div>';
-      html += '<table class="pr-meta-tbl">' +
+      bodyHtml += '<div class="pr-sec-title"><span>Procurement &amp; Financial Summary</span>' +
+        '<span class="pr-sec-sub pr-mono">' + esc(fmtMoney(d.total_amount, d.currency_code)) + "</span></div>";
+      bodyHtml += '<table class="pr-meta-tbl">' +
         "<tr><th>Primary Item</th><td><strong>" + esc(p.primary_item || "-") + "</strong></td>" +
-            "<th>Approx. Total Amount</th><td class=\"pr-mono\" style=\"font-weight:800;\">" + esc(fmtMoney(d.total_amount, d.currency_code)) + "</td></tr>" +
+            "<th>Approx. Total</th><td class=\"pr-mono\" style=\"font-weight:800;\">" + esc(fmtMoney(d.total_amount, d.currency_code)) + "</td></tr>" +
         "<tr><th>Purchase Type</th><td>" + esc(p.purchase_type || "-") + "</td>" +
             "<th>Required By</th><td>" + esc(p.required_date || "-") + "</td></tr>" +
-        (p.purpose ? '<tr><th>Purpose / Justification</th><td colspan="3">' + esc(p.purpose) + "</td></tr>" : "") +
+        (p.purpose ? '<tr><th>Purpose</th><td colspan="3">' + esc(p.purpose) + "</td></tr>" : "") +
       "</table>";
 
       if (lines.length) {
-        html += '<table class="pr-tbl"><thead><tr><th style="width:6%;">#</th><th style="width:26%;">Item</th><th>Specification</th><th style="width:10%;text-align:right;">Qty</th><th style="width:15%;text-align:right;">Unit Price</th><th style="width:16%;text-align:right;">Total</th></tr></thead><tbody>' +
+        bodyHtml += '<table class="pr-tbl"><thead><tr><th style="width:6%;">#</th><th style="width:26%;">Item</th><th>Specification</th><th style="width:10%;text-align:right;">Qty</th><th style="width:15%;text-align:right;">Unit Price</th><th style="width:16%;text-align:right;">Total</th></tr></thead><tbody>' +
           lines.map(function (ln, idx) {
             return "<tr><td>" + (idx + 1) + "</td>" +
-              "<td><strong>" + esc(ln.item_name) + "</strong> (" + esc(ln.item_code) + ")</td>" +
+              "<td><strong>" + esc(ln.item_name) + "</strong>" + (ln.item_code ? " (" + esc(ln.item_code) + ")" : "") + "</td>" +
               "<td>" + esc(ln.description || "-") + "</td>" +
               '<td class="pr-mono" style="text-align:right;">' + esc(ln.qty) + "</td>" +
               '<td class="pr-mono" style="text-align:right;">' + esc(fmtMoney(ln.unit_price)) + "</td>" +
@@ -128,30 +193,70 @@ var DFPrintSheetPage = (function () {
       }
     }
 
-    // 5. Supporting Annexures (Attachments Index)
+    // Supporting Annexures (Attachments Index)
     var atts = d.attachments || [];
     if (showAtt && atts.length) {
-      html += '<div class="pr-sec-title">Supporting Annexures / Attachments (' + atts.length + ")</div>";
-      html += '<table class="pr-tbl"><thead><tr><th>#</th><th>File Name</th><th>Category</th><th>Ver.</th><th>Size</th><th>Uploaded</th></tr></thead><tbody>' +
+      bodyHtml += '<div class="pr-sec-title"><span>Supporting Attachments</span><span class="pr-sec-sub">' + atts.length + " file(s)</span></div>";
+      bodyHtml += '<table class="pr-tbl"><thead><tr><th style="width:6%;">#</th><th>File Name</th><th style="width:16%;">Category</th><th style="width:10%;">Size</th><th style="width:26%;">Uploaded By</th></tr></thead><tbody>' +
         atts.map(function (a, i) {
           return "<tr><td>" + (i + 1) + "</td><td><strong>" + esc(a.file_name) + "</strong></td>" +
-            "<td>" + esc(a.attachment_type) + "</td><td>v" + esc(a.version_no) + "</td>" +
+            "<td>" + esc(a.attachment_type || "-") + "</td>" +
             '<td class="pr-mono">' + esc(fmtBytes(a.file_size)) + "</td>" +
-            "<td>" + esc(a.uploaded_by) + " (" + esc(a.uploaded_at) + ")</td></tr>";
+            "<td>" + esc(a.uploaded_by || "-") + (a.uploaded_at ? " (" + esc(a.uploaded_at) + ")" : "") + "</td></tr>";
         }).join("") +
       "</tbody></table>";
     }
 
-    // 6. Formal Approval Signature Matrix
+    // Action Taken By Table (Matches PDF 4-column structure: Name | Designation | Remarks | Action)
+    var hist = d.history || [];
+    if (showLog && hist.length) {
+      bodyHtml += '<div class="pr-action-section' + (actBreak ? " pr-page-break" : "") + '">';
+      bodyHtml += '<div class="pr-sec-title"><span>Action taken by :</span><span class="pr-sec-sub">' + hist.length + " record(s)</span></div>";
+      bodyHtml += '<table class="pr-tbl pr-action-tbl">' +
+        "<thead><tr>" +
+          "<th>Name</th>" +
+          "<th>Designation</th>" +
+          "<th>Remarks</th>" +
+          "<th>Action</th>" +
+        "</tr></thead><tbody>" +
+        hist.map(function (h) {
+          var act = formatActionMeta(h.action);
+          var dt  = h.action_date_12h || h.action_date || "";
+          var desigHtml = "";
+          if (h.designation_name) {
+            desigHtml += '<div class="pr-desig-title">' + esc(h.designation_name) + (h.department_name ? "," : "") + "</div>";
+          }
+          if (h.department_name) {
+            desigHtml += '<div class="pr-desig-dept">' + esc(h.department_name) + "</div>";
+          }
+          if (!desigHtml) desigHtml = "-";
+
+          return "<tr>" +
+            '<td class="col-name">' + esc(h.employee_name || "-") +
+              (h.employee_code ? '<span class="pr-emp-code">' + esc(h.employee_code) + "</span>" : "") +
+            "</td>" +
+            '<td class="col-desig">' + desigHtml + "</td>" +
+            '<td class="col-rem">' + esc(h.remarks || "") + "</td>" +
+            '<td class="col-act">' +
+              '<span class="pr-act-pill ' + act.cls + '">' + esc(act.label) + "</span>" +
+              (dt ? '<span class="pr-act-time">' + esc(dt) + "</span>" : "") +
+            "</td>" +
+          "</tr>";
+        }).join("") +
+      "</tbody></table>";
+      bodyHtml += "</div>";
+    }
+
+    // Optional Approval Route Signature Cards
     var sigs = d.signatures || [];
-    if (sigs.length) {
-      html += '<div class="pr-sec-title">Approval Authority Signatures (Route Version ' + esc(d.selected_version_no) + ")</div>";
-      html += '<div class="pr-sig-grid">';
+    if (showSig && sigs.length) {
+      bodyHtml += '<div class="pr-sec-title"><span>Approval Authority Route</span><span class="pr-sec-sub">Version ' + esc(d.selected_version_no) + "</span></div>";
+      bodyHtml += '<div class="pr-sig-grid">';
       for (var i = 0; i < sigs.length; i++) {
         var s = sigs[i];
         var signed = s.status === "COMPLETED";
-        var statusClr = signed ? "color:var(--em);" : (s.status === "ACTIVE" ? "color:var(--pr);" : "color:var(--mu);");
-        html += '<div class="pr-sig-box' + (signed ? " signed" : "") + '">' +
+        var statusClr = signed ? "color:var(--em);" : (s.status === "ACTIVE" ? "color:var(--bl);" : "color:var(--muted);");
+        bodyHtml += '<div class="pr-sig-box' + (signed ? " signed" : "") + '">' +
           "<div>" +
             '<div class="pr-sig-step">Step ' + esc(s.step_no) + " &middot; " + esc(s.step_name) + (s.is_final_yn === "Y" ? " (FINAL)" : "") + "</div>" +
             '<div class="pr-sig-name">' + esc(s.employee_name || "-") + "</div>" +
@@ -160,38 +265,23 @@ var DFPrintSheetPage = (function () {
           "</div>" +
           '<div class="pr-sig-foot">' +
             '<span style="' + statusClr + '">' + esc(signed ? (s.action_required === "APPROVE" ? "APPROVED" : "SIGNED") : s.status) + "</span>" +
-            '<span style="font-weight:500;color:var(--mu);">' + esc(s.completed_at || "") + "</span>" +
+            '<span style="font-weight:500;color:var(--muted);">' + esc(s.completed_at || "") + "</span>" +
           "</div>" +
         "</div>";
       }
-      html += "</div>";
+      bodyHtml += "</div>";
     }
 
-    // 7. Complete Chronological Action & Remarks Table
-    var hist = d.history || [];
-    if (showLog && hist.length) {
-      html += '<div class="pr-sec-title">Chronological Workflow &amp; Remarks Log</div>';
-      html += '<table class="pr-tbl"><thead><tr><th style="width:16%;">Date &amp; Time</th><th style="width:22%;">Employee</th><th style="width:17%;">Role / Step</th><th style="width:13%;">Action</th><th>Remarks</th></tr></thead><tbody>' +
-        hist.map(function (h) {
-          return "<tr>" +
-            '<td class="pr-mono">' + esc(h.action_date) + "</td>" +
-            "<td><strong>" + esc(h.employee_name || "-") + "</strong> (" + esc(h.employee_code || "-") + ")" +
-              (h.designation_name ? '<div style="font-size:10.5px;color:var(--mu);">' + esc(h.designation_name) + "</div>" : "") + "</td>" +
-            "<td>" + esc(h.step_name || "-") + "</td>" +
-            "<td><strong>" + esc(h.action) + "</strong></td>" +
-            '<td style="white-space:pre-wrap;">' + esc(h.remarks || "-") + "</td>" +
-          "</tr>";
-        }).join("") +
-      "</tbody></table>";
-    }
+    // 3. Repeatable System Footer (inside <tfoot> so it repeats on every printed page)
+    var tfootHtml = '<tfoot><tr><td class="pr-footer-wrap">' +
+      '<div class="pr-footer">' +
+        '<div class="pr-footer-note">This is a system generated report and does not require any signature.</div>' +
+        '<div class="pr-footer-audit">Doc #' + esc(d.document_id) + " (v" + esc(d.selected_version_no) + ") &middot; Printed by " +
+          esc(d.printed_by) + " on " + esc(d.printed_at) + "</div>" +
+      "</div>" +
+    "</td></tr></tfoot>";
 
-    // 8. System Audit Footer
-    html += '<div class="pr-footer">' +
-      "<span>System-generated official approval record &middot; Document ID #" + esc(d.document_id) + " (v" + esc(d.selected_version_no) + ")</span>" +
-      "<span>Printed by " + esc(d.printed_by) + " on " + esc(d.printed_at) + "</span>" +
-    "</div>";
-
-    sheetEl.innerHTML = html;
+    sheetEl.innerHTML = '<table class="pr-frame">' + theadHtml + "<tbody><tr><td>" + bodyHtml + "</td></tr></tbody>" + tfootHtml + "</table>";
   }
 
   function populateVersionSelect() {
@@ -199,13 +289,13 @@ var DFPrintSheetPage = (function () {
     var sel = $("pr-ver-sel");
     var vers = (d && d.versions) || [];
     if (!vers.length) {
-      sel.innerHTML = '<option value="' + esc(d.selected_version_no) + '">v' + esc(d.selected_version_no) + " (Working Draft)</option>";
+      sel.innerHTML = '<option value="' + esc(d.selected_version_no) + '">v' + esc(d.selected_version_no) + " (Draft)</option>";
       sel.disabled = true;
       return;
     }
     sel.disabled = false;
     sel.innerHTML = vers.map(function (v) {
-      return '<option value="' + esc(v.version_no) + '">v' + esc(v.version_no) + " — " + esc(v.created_at) + "</option>";
+      return '<option value="' + esc(v.version_no) + '">v' + esc(v.version_no) + " &mdash; " + esc(v.created_at) + "</option>";
     }).join("");
     sel.value = String(d.selected_version_no);
   }
@@ -235,6 +325,10 @@ var DFPrintSheetPage = (function () {
     if (S.urls.p121_detail) $("pr-btn-back").setAttribute("href", S.urls.p121_detail);
     else if (S.urls.p133_tracking) $("pr-btn-back").setAttribute("href", S.urls.p133_tracking);
 
+    if ($("pr-style-sel") && S.cfg.defaultStyle) {
+      $("pr-style-sel").value = S.cfg.defaultStyle;
+    }
+
     $("pr-toolbar").style.display = "flex";
     $("pr-sheet").style.display = "block";
 
@@ -242,9 +336,10 @@ var DFPrintSheetPage = (function () {
     renderSheet();
 
     $("pr-btn-print").addEventListener("click", function () { window.print(); });
-    $("pr-opt-att").addEventListener("change", renderSheet);
-    $("pr-opt-log").addEventListener("change", renderSheet);
-    $("pr-opt-compact").addEventListener("change", renderSheet);
+    ["pr-style-sel", "pr-opt-meta", "pr-opt-att", "pr-opt-sig", "pr-opt-log", "pr-opt-break", "pr-opt-compact"].forEach(function (id) {
+      var ctrl = $(id);
+      if (ctrl) ctrl.addEventListener("change", renderSheet);
+    });
 
     $("pr-ver-sel").addEventListener("change", function () {
       var ver = this.value;

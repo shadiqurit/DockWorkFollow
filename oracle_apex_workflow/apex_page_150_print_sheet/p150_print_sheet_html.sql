@@ -1,5 +1,5 @@
 -- =============================================================================
--- Page 150 - Official Printable Approval Sheet (PL/SQL Dynamic Content Region)
+-- Page 150 - Official Printable Document and Approval Sheet (PL/SQL Dynamic Content)
 -- Template: Blank with Attributes
 -- Page Items:
 --   P150_DOCUMENT_ID (Hidden, Value Protected: No)
@@ -25,26 +25,33 @@ begin
 
     -- Error Fallback
     sys.htp.p('<div id="pr-error" class="pr-err-box" style="display:none;">');
-    sys.htp.p('  <h2 style="margin:0 0 6px;">Unable to Load Approval Sheet</h2>');
+    sys.htp.p('  <h2 style="margin:0 0 6px;">Unable to Load Printable Document</h2>');
     sys.htp.p('  <p id="pr-err-msg" style="margin:0;color:#64748b;"></p>');
     sys.htp.p('</div>');
 
     -- Non-Printable Control Toolbar
     sys.htp.p('<div id="pr-toolbar" class="pr-toolbar pr-no-print" style="display:none;">');
     sys.htp.p('  <div class="pr-row">');
-    sys.htp.p('    <a id="pr-btn-back" href="#" class="pr-btn"><span class="fa fa-arrow-left"></span> Back to Document</a>');
-    sys.htp.p('    <label class="pr-row" style="font-size:12.5px;font-weight:600;">Version: <select id="pr-ver-sel" class="pr-sel"></select></label>');
+    sys.htp.p('    <a id="pr-btn-back" href="#" class="pr-btn"><span class="fa fa-arrow-left"></span> Back</a>');
+    sys.htp.p('    <label class="pr-ctrl-lbl">Version <select id="pr-ver-sel" class="pr-sel"></select></label>');
+    sys.htp.p('    <label class="pr-ctrl-lbl">Style <select id="pr-style-sel" class="pr-sel">');
+    sys.htp.p('      <option value="modern">Modern Clean</option>');
+    sys.htp.p('      <option value="classic">Classic Official</option>');
+    sys.htp.p('    </select></label>');
     sys.htp.p('  </div>');
     sys.htp.p('  <div class="pr-row">');
-    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-att" checked> Attachments Index</label>');
-    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-log" checked> Full Action Log</label>');
-    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-compact"> Compact Print</label>');
+    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-meta"> Extended Meta</label>');
+    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-att" checked> Attachments</label>');
+    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-sig"> Signature Cards</label>');
+    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-log" checked> Action Table</label>');
+    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-break"> Action on New Page</label>');
+    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-compact"> Compact</label>');
     sys.htp.p('    <button type="button" id="pr-btn-print" class="pr-btn pr-btn-pr"><span class="fa fa-print"></span> Print / Save PDF</button>');
     sys.htp.p('  </div>');
     sys.htp.p('</div>');
 
     -- Printable A4 Paper Sheet
-    sys.htp.p('<article id="pr-sheet" class="pr-sheet" style="display:none;"></article>');
+    sys.htp.p('<article id="pr-sheet" class="pr-sheet style-modern" style="display:none;"></article>');
 
     sys.htp.p('</div>');
 end;

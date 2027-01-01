@@ -82,6 +82,7 @@ create or replace package body pkg_df_print_api as
         l_creator    v_df_employee%rowtype;
         l_comp_name  varchar2(255);
         l_comp_code  varchar2(60);
+        l_comp_addr  varchar2(500);
         l_unit_name  varchar2(255);
         l_loc_name   varchar2(255);
         l_dept_name  varchar2(255);
@@ -108,7 +109,8 @@ create or replace package body pkg_df_print_api as
 
         if l_doc.company_id is not null then
             begin
-                select trim(name), trim(code) into l_comp_name, l_comp_code
+                select trim(name), trim(code), trim(address)
+                  into l_comp_name, l_comp_code, l_comp_addr
                   from company where id = l_doc.company_id;
             exception when no_data_found then null;
             end;
@@ -187,10 +189,12 @@ create or replace package body pkg_df_print_api as
         apex_json.write('total_amount',          l_amount);
         apex_json.write('currency_code',         nvl(l_doc.currency_code, 'BDT'));
         apex_json.write('document_date',         to_char(l_doc.document_date, 'DD-Mon-YYYY'));
+        apex_json.write('document_date_long',    to_char(l_doc.document_date, 'FMDD Month YYYY'));
         apex_json.write('priority_code',         l_doc.priority_code);
         apex_json.write('confidentiality_level', l_doc.confidentiality_level);
         apex_json.write('company_code',          l_comp_code);
         apex_json.write('company_name',          l_comp_name);
+        apex_json.write('company_address',       l_comp_addr);
         apex_json.write('unit_name',             l_unit_name);
         apex_json.write('location_name',         l_loc_name);
         apex_json.write('department_name',       l_dept_name);
@@ -307,10 +311,12 @@ create or replace package body pkg_df_print_api as
             select e.employee_code,
                    e.employee_name,
                    e.designation_name,
+                   e.department_name,
                    r.step_name,
                    h.comments,
                    h.action_type,
-                   to_char(h.action_at, 'DD-Mon-YYYY HH24:MI') action_date
+                   to_char(h.action_at, 'DD-Mon-YYYY HH24:MI') action_date,
+                   to_char(h.action_at, 'DD Mon YYYY HH:MI AM') action_date_12h
               from df_action_history h
               left join df_document_route r on r.route_id = h.route_id
               left join v_df_employee e on e.employee_id = h.action_by_emp_id
@@ -321,10 +327,12 @@ create or replace package body pkg_df_print_api as
             apex_json.write('employee_code',    h.employee_code);
             apex_json.write('employee_name',    h.employee_name);
             apex_json.write('designation_name', h.designation_name);
+            apex_json.write('department_name',  h.department_name);
             apex_json.write('step_name',        h.step_name);
             apex_json.write('remarks',          h.comments);
             apex_json.write('action',           h.action_type);
             apex_json.write('action_date',      h.action_date);
+            apex_json.write('action_date_12h',  h.action_date_12h);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
