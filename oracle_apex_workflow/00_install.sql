@@ -41,9 +41,13 @@ prompt [17/19] Document Create / Edit Studio API (Page 120)
 @@22_document_create_api.sql
 prompt [18/20] Document List and Live Tracking API (Page 133)
 @@23_document_tracking_api.sql
-prompt [19/20] Document Detail and Approval Action Bar API (Page 121)
+prompt [19/21] Document Detail and Approval Action Bar API (Page 121)
 @@24_document_detail_api.sql
-prompt [20/20] Compile validation
+prompt [20/22] My Work Inbox API (Page 130)
+@@25_my_inbox_api.sql
+prompt [21/22] Delegations Setup Studio API (Page 114)
+@@26_delegation_api.sql
+prompt [22/22] Compile validation
 @@12_validate_install.sql
 
 prompt Installation completed successfully.
