@@ -1,0 +1,101 @@
+-- =============================================================================
+-- Page 104 - Roles Master AJAX Callbacks (Processing -> Ajax Callback)
+-- Apply Authorization Scheme: WORKFLOW_ADMIN on all three callbacks.
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- 1. Ajax Callback Name: LIST_ROLES
+-- -----------------------------------------------------------------------------
+begin
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    pkg_df_role_api.write_roles_data_json;
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 2. Ajax Callback Name: SAVE_ROLE
+-- -----------------------------------------------------------------------------
+declare
+    l_payload clob;
+    l_role_id number;
+begin
+    dbms_lob.createtemporary(l_payload, true);
+
+    if apex_application.g_f01.count > 0 then
+        for i in 1 .. apex_application.g_f01.count loop
+            if apex_application.g_f01(i) is not null then
+                dbms_lob.writeappend(
+                    l_payload,
+                    length(apex_application.g_f01(i)),
+                    apex_application.g_f01(i)
+                );
+            end if;
+        end loop;
+    elsif apex_application.g_clob_01 is not null
+      and dbms_lob.getlength(apex_application.g_clob_01) > 0 then
+        l_payload := apex_application.g_clob_01;
+    elsif apex_application.g_x01 is not null then
+        l_payload := to_clob(apex_application.g_x01);
+    end if;
+
+    pkg_df_role_api.save_role_json(
+        p_payload => l_payload,
+        p_role_id => l_role_id
+    );
+
+    if dbms_lob.istemporary(l_payload) = 1 then
+        dbms_lob.freetemporary(l_payload);
+    end if;
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('role_id', l_role_id);
+    apex_json.write('message', 'Role saved successfully.');
+    pkg_df_role_api.write_roles_data_json;
+    apex_json.close_object;
+exception
+    when others then
+        if l_payload is not null and dbms_lob.istemporary(l_payload) = 1 then
+            dbms_lob.freetemporary(l_payload);
+        end if;
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 3. Ajax Callback Name: TOGGLE_ROLE_ACTIVE
+-- -----------------------------------------------------------------------------
+declare
+    l_role_id number      := to_number(apex_application.g_x01);
+    l_target  varchar2(1) := upper(trim(apex_application.g_x02));
+begin
+    pkg_df_role_api.toggle_role_active(
+        p_role_id   => l_role_id,
+        p_target_yn => l_target
+    );
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('role_id', l_role_id);
+    apex_json.write('active_yn', l_target);
+    apex_json.write('message', case when l_target = 'Y' then 'Role activated.' else 'Role deactivated.' end);
+    pkg_df_role_api.write_roles_data_json;
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;

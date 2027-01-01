@@ -29,9 +29,13 @@ prompt [11/14] Workflow Master API (Page 109)
 @@15_workflow_api.sql
 prompt [12/14] Workflow Steps and Route Preview API (Pages 111/113)
 @@16_workflow_steps_preview_api.sql
-prompt [13/14] Items and Item Experts API (Page 103)
+prompt [13/15] Items and Item Experts API (Page 103)
 @@18_item_expert_api.sql
-prompt [14/14] Compile validation
+prompt [14/16] Document Types and Number Formats API (Page 101)
+@@19_document_type_api.sql
+prompt [15/16] Roles and Role Assignments API (Pages 104/105)
+@@20_role_assignment_api.sql
+prompt [16/16] Compile validation
 @@12_validate_install.sql
 
 prompt Installation completed successfully.

@@ -1,0 +1,9 @@
+/* Page 105 - Role Assignments (Execute when Page Loads) */
+DFRoleAssignmentsPage.init({
+  callbacks: {
+    list: "LIST_ROLE_ASSIGNMENTS",
+    save: "SAVE_ROLE_ASSIGNMENT",
+    toggle: "TOGGLE_ASSIGNMENT_ACTIVE",
+    searchEmployees: "SEARCH_EMPLOYEES"
+  }
+});
