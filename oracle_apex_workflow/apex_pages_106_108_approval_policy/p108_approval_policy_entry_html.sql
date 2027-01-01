@@ -7,10 +7,12 @@
 -- =============================================================================
 
 declare
-    l_rule_id   number := to_number(:P108_RULE_ID);
+    l_rule_id   number;
     l_rule      df_approval_rule%rowtype;
     l_is_edit   boolean := false;
     l_list_url  varchar2(4000);
+    l_wf_url    varchar2(4000);
+    l_prev_url  varchar2(4000);
     l_json_clob clob;
 
     function h(p_v varchar2) return varchar2 is
@@ -23,7 +25,16 @@ declare
         return apex_escape.html_attribute(p_v);
     end;
 begin
+    begin
+        l_rule_id := to_number(v('P108_RULE_ID'));
+    exception
+        when others then
+            l_rule_id := null;
+    end;
+
     l_list_url := apex_page.get_url(p_page => 106);
+    l_wf_url   := apex_page.get_url(p_page => 109);
+    l_prev_url := apex_page.get_url(p_page => 113);
 
     if l_rule_id is not null then
         begin
@@ -57,7 +68,9 @@ begin
     sys.htp.p('<div class="ap-header ap-header-sticky">');
     sys.htp.p('  <div class="ap-title-wrap">');
     sys.htp.p('    <div class="ap-breadcrumb">');
-    sys.htp.p('      <a href="' || ha(l_list_url) || '"><span class="fa fa-arrow-left"></span> Approval Policies</a>');
+    sys.htp.p('      <a href="' || ha(l_wf_url) || '"><span class="fa fa-sitemap"></span> Workflows (109)</a>');
+    sys.htp.p('      <span>/</span>');
+    sys.htp.p('      <a href="' || ha(l_list_url) || '">Approval Policies (106)</a>');
     sys.htp.p('      <span>/</span>');
     sys.htp.p('      <span id="ap-crumb-mode">' ||
               case when l_is_edit then 'Policy #' || l_rule.rule_id else 'New Policy' end || '</span>');
@@ -77,6 +90,7 @@ begin
     sys.htp.p('      <span id="f-active-label">' ||
               case when l_rule.active_yn = 'Y' then 'Active' else 'Inactive (Draft)' end || '</span>');
     sys.htp.p('    </label>');
+    sys.htp.p('    <a class="ap-btn" href="' || ha(l_prev_url) || '"><span class="fa fa-play-circle"></span> Preview (113)</a>');
     sys.htp.p('    <a class="ap-btn" href="' || ha(l_list_url) || '">Cancel</a>');
     sys.htp.p('    <button type="button" id="ap-btn-save" class="ap-btn ap-btn-primary"><span class="fa fa-save"></span> Save Policy</button>');
     sys.htp.p('  </div>');

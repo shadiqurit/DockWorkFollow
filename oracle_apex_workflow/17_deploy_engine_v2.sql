@@ -2793,11 +2793,15 @@ create or replace package body pkg_df_approval_rule_api as
         case p_actor_type
             when 'EMPLOYEE' then
                 begin
-                    select employee_name || ' (' || employee_code || ')'
-                      into l_label
-                      from v_df_employee
-                     where employee_code = upper(p_actor_id)
-                       and rownum = 1;
+                    select lbl into l_label
+                      from (
+                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                              from employees e
+                             where upper(e.emp_id) = upper(p_actor_id)
+                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                      e.upd_date desc nulls last, e.id desc
+                           )
+                     where rownum = 1;
                 exception
                     when no_data_found then
                         l_label := nvl(p_actor_id, 'Unassigned Employee');
@@ -3005,8 +3009,11 @@ create or replace package body pkg_df_approval_rule_api as
 
         apex_json.initialize_clob_output;
         apex_json.open_object;
-        apex_json.write('list_url', l_list_url);
-        apex_json.write('is_edit', l_is_edit);
+        apex_json.write('list_url',      l_list_url);
+        apex_json.write('workflows_url', apex_page.get_url(p_page => 109));
+        apex_json.write('steps_url',     apex_page.get_url(p_page => 111));
+        apex_json.write('preview_url',   apex_page.get_url(p_page => 113));
+        apex_json.write('is_edit',       l_is_edit);
 
         -- Current Rule
         apex_json.open_object('rule');
@@ -3042,15 +3049,16 @@ create or replace package body pkg_df_approval_rule_api as
         -- Document Types
         apex_json.open_array('doc_types');
         for dt in (
-            select type_id, type_code, type_name
+            select type_id, type_code, type_name, is_purchase_yn
               from df_document_type
              where active_yn = 'Y' or type_id = l_type_id
-             order by type_name
+             order by case when is_purchase_yn = 'Y' then 0 else 1 end, type_name
         ) loop
             apex_json.open_object;
             apex_json.write('id', dt.type_id);
             apex_json.write('code', dt.type_code);
             apex_json.write('name', dt.type_name);
+            apex_json.write('is_purchase_yn', dt.is_purchase_yn);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
@@ -3097,30 +3105,31 @@ create or replace package body pkg_df_approval_rule_api as
         end loop;
         apex_json.close_array;
 
-        -- Initial Employees (referenced + first 100 active; live search handles larger sets)
+        -- Initial Employees (referenced + first 60 active directly from EMPLOYEES; live search handles larger sets)
         apex_json.open_array('employees');
         for emp in (
             select employee_code,
                    max(employee_name) emp_name,
                    min(ord) sort_ord
               from (
-                    select employee_code, employee_name, 0 ord
-                      from v_df_employee
-                     where employee_code in (
+                    select upper(e.emp_id) employee_code,
+                           trim(e.f_name || ' ' || e.l_name) employee_name,
+                           0 ord
+                      from employees e
+                     where upper(e.emp_id) in (
                            select upper(actor_id)
                              from df_approval_rule_step
                             where rule_id = l_rule.rule_id
                               and actor_type = 'EMPLOYEE'
                      )
                     union all
-                    select employee_code, employee_name, 1 ord
-                      from (
-                            select employee_code, employee_name
-                              from v_df_employee
-                             where active_yn = 'Y'
-                             order by employee_name
-                           )
-                     where rownum <= 100
+                    select upper(e.emp_id) employee_code,
+                           trim(e.f_name || ' ' || e.l_name) employee_name,
+                           1 ord
+                      from employees e
+                     where nvl(e.status, 0) = 1
+                       and e.emp_id is not null
+                       and rownum <= 60
                    )
              group by employee_code
              order by sort_ord, emp_name
@@ -3324,8 +3333,11 @@ create or replace package body pkg_df_approval_rule_api as
         l_workflow_id number;
         l_rule_name   varchar2(150);
         l_company_id  number;
+        l_company_cd  varchar2(30);
         l_unit_id     number;
+        l_unit_cd     varchar2(30);
         l_location_id number;
+        l_location_cd varchar2(30);
         l_cat_id      number;
         l_cat_code    varchar2(60);
         l_item_id     number;
@@ -3392,17 +3404,37 @@ create or replace package body pkg_df_approval_rule_api as
             select max(category_code) into l_cat_code from df_item where category_id = l_cat_id;
         end if;
 
+        -- Resolve canonical organization display codes from COMPANY and BRANCH_DEPO
+        if l_company_id is not null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_company_cd from company where id = l_company_id;
+            exception when no_data_found then l_company_cd := null;
+            end;
+        end if;
+        if l_unit_id is not null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_unit_cd from branch_depo where id = l_unit_id;
+            exception when no_data_found then l_unit_cd := null;
+            end;
+        end if;
+        if l_location_id is not null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_location_cd from branch_depo where id = l_location_id;
+            exception when no_data_found then l_location_cd := null;
+            end;
+        end if;
+
         -- Insert or Update DF_APPROVAL_RULE header
         if l_rule_id is null then
             insert into df_approval_rule (
                 workflow_id, rule_name, approval_mode,
-                company_id, unit_id, location_id,
+                company_id, company_code, unit_id, unit_code, location_id, location_code,
                 item_category_id, item_category_code, item_id,
                 min_amount, max_amount, priority_no,
                 effective_from, effective_to, active_yn, created_by
             ) values (
                 l_workflow_id, l_rule_name, 'CUMULATIVE',
-                l_company_id, l_unit_id, l_location_id,
+                l_company_id, l_company_cd, l_unit_id, l_unit_cd, l_location_id, l_location_cd,
                 l_cat_id, l_cat_code, l_item_id,
                 l_min_amount, l_max_amount, l_priority_no,
                 l_eff_from, l_eff_to, l_active_yn, l_app_user
@@ -3412,12 +3444,12 @@ create or replace package body pkg_df_approval_rule_api as
                set workflow_id        = l_workflow_id,
                    rule_name          = l_rule_name,
                    approval_mode      = 'CUMULATIVE',
-                   company_code       = case when nvl(company_id, -1) = nvl(l_company_id, -1) then company_code else null end,
                    company_id         = l_company_id,
-                   unit_code          = case when nvl(unit_id, -1) = nvl(l_unit_id, -1) then unit_code else null end,
+                   company_code       = l_company_cd,
                    unit_id            = l_unit_id,
-                   location_code      = case when nvl(location_id, -1) = nvl(l_location_id, -1) then location_code else null end,
+                   unit_code          = l_unit_cd,
                    location_id        = l_location_id,
+                   location_code      = l_location_cd,
                    item_category_id   = l_cat_id,
                    item_category_code = l_cat_code,
                    item_id            = l_item_id,
@@ -3500,8 +3532,9 @@ create or replace package body pkg_df_approval_rule_api as
                         raise_application_error(-20142, 'Step #' || l_step_no || ' (EMPLOYEE) requires selecting an Employee.');
                     end if;
                     select count(*) into l_cnt
-                      from v_df_employee
-                     where employee_code = l_actor_id and active_yn = 'Y';
+                      from employees e
+                     where upper(e.emp_id) = l_actor_id
+                       and nvl(e.status, 0) = 1;
                     if l_cnt = 0 then
                         raise_application_error(-20143, 'Employee "' || l_actor_id || '" on Step #' || l_step_no || ' is missing or inactive.');
                     end if;
@@ -3595,22 +3628,32 @@ create or replace package body pkg_df_approval_rule_api as
         l_q varchar2(200) := upper(trim(p_query));
     begin
         for e in (
-            select employee_code, employee_name
+            select emp_code, employee_name, designation_name
               from (
-                    select employee_code, employee_name
-                      from v_df_employee
-                     where active_yn = 'Y'
+                    select upper(emp.emp_id) emp_code,
+                           trim(emp.f_name || ' ' || emp.l_name) employee_name,
+                           trim(des.designation) designation_name,
+                           row_number() over (
+                               partition by upper(emp.emp_id)
+                               order by emp.upd_date desc nulls last, emp.id desc
+                           ) rn
+                      from employees emp
+                      left join designations des on des.id = emp.desig_id
+                     where nvl(emp.status, 0) = 1
+                       and emp.emp_id is not null
                        and (l_q is null
-                            or upper(employee_code) like '%' || l_q || '%'
-                            or upper(employee_name) like '%' || l_q || '%')
-                     order by case when upper(employee_code) like l_q || '%' then 0 else 1 end,
-                              employee_name
+                            or upper(emp.emp_id) like '%' || l_q || '%'
+                            or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
+                            or upper(nvl(des.designation, ' ')) like '%' || l_q || '%')
                    )
-             where rownum <= 30
+             where rn = 1
+             order by case when emp_code like l_q || '%' then 0 else 1 end,
+                      employee_name
+             fetch first 30 rows only
         ) loop
             apex_json.open_object;
-            apex_json.write('code', e.employee_code);
-            apex_json.write('name', e.employee_name);
+            apex_json.write('code', e.emp_code);
+            apex_json.write('name', e.employee_name || case when e.designation_name is not null then ' - ' || e.designation_name end);
             apex_json.close_object;
         end loop;
     end write_employee_search_json;
@@ -3847,11 +3890,15 @@ create or replace package body pkg_df_workflow_api as
         case p_actor_type
             when 'EMPLOYEE' then
                 begin
-                    select employee_name || ' (' || employee_code || ')'
-                      into l_label
-                      from v_df_employee
-                     where employee_code = upper(p_actor_id)
-                       and rownum = 1;
+                    select lbl into l_label
+                      from (
+                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                              from employees e
+                             where upper(e.emp_id) = upper(p_actor_id)
+                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                      e.upd_date desc nulls last, e.id desc
+                           )
+                     where rownum = 1;
                 exception
                     when no_data_found then
                         l_label := nvl(p_actor_id, 'Unassigned Employee');
@@ -3965,6 +4012,15 @@ create or replace package body pkg_df_workflow_api as
         apex_json.write('document_count', p_rec.document_count);
         apex_json.write('created_by', p_rec.created_by);
         apex_json.write('created_at', to_char(p_rec.created_at, 'DD-Mon-YYYY HH24:MI'));
+        apex_json.write('steps_url',
+            apex_page.get_url(
+                p_page        => 111,
+                p_clear_cache => '111',
+                p_items       => 'P111_WORKFLOW_ID',
+                p_values      => to_char(p_rec.workflow_id)
+            ));
+        apex_json.write('new_policy_url',
+            apex_page.get_url(p_page => 108, p_clear_cache => '108') || '#wf=' || p_rec.workflow_id);
 
         write_steps_array(p_rec.workflow_id);
 
@@ -4158,7 +4214,9 @@ create or replace package body pkg_df_workflow_api as
         apex_json.initialize_clob_output;
         apex_json.open_object;
         apex_json.write('today', to_char(trunc(sysdate), 'YYYY-MM-DD'));
+        apex_json.write('steps_page_url', apex_page.get_url(p_page => 111));
         apex_json.write('policy_page_url', apex_page.get_url(p_page => 106));
+        apex_json.write('preview_page_url', apex_page.get_url(p_page => 113));
 
         -- Workflows + KPIs
         write_workflow_list_json;
@@ -4299,11 +4357,42 @@ create or replace package body pkg_df_workflow_api as
         l_priority_no := nvl(json_num(l_root, 'priority_no', 'Priority No'), 100);
         l_active_yn   := case when upper(nvl(json_str(l_root, 'active_yn'), 'N')) = 'Y' then 'Y' else 'N' end;
 
-        -- Clear *_CODE display snapshots when the matching numeric ID is cleared
-        if l_company_id is null then l_company_cd := null; end if;
-        if l_unit_id is null then l_unit_cd := null; end if;
-        if l_location_id is null then l_location_cd := null; end if;
-        if l_dept_id is null then l_dept_cd := null; end if;
+        -- Resolve canonical HR display codes when numeric IDs are provided
+        if l_company_id is null then
+            l_company_cd := null;
+        elsif l_company_cd is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_company_cd from company where id = l_company_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+
+        if l_unit_id is null then
+            l_unit_cd := null;
+        elsif l_unit_cd is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_unit_cd from branch_depo where id = l_unit_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+
+        if l_location_id is null then
+            l_location_cd := null;
+        elsif l_location_cd is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_location_cd from branch_depo where id = l_location_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+
+        if l_dept_id is null then
+            l_dept_cd := null;
+        elsif l_dept_cd is null then
+            begin
+                select substr(trim(dept_name), 1, 200) into l_dept_cd from departments where id = l_dept_id;
+            exception when no_data_found then null;
+            end;
+        end if;
 
         if l_code is null then
             raise_application_error(-20231, 'Workflow Code is required.');

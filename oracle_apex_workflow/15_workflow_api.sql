@@ -204,11 +204,15 @@ create or replace package body pkg_df_workflow_api as
         case p_actor_type
             when 'EMPLOYEE' then
                 begin
-                    select employee_name || ' (' || employee_code || ')'
-                      into l_label
-                      from v_df_employee
-                     where employee_code = upper(p_actor_id)
-                       and rownum = 1;
+                    select lbl into l_label
+                      from (
+                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                              from employees e
+                             where upper(e.emp_id) = upper(p_actor_id)
+                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                      e.upd_date desc nulls last, e.id desc
+                           )
+                     where rownum = 1;
                 exception
                     when no_data_found then
                         l_label := nvl(p_actor_id, 'Unassigned Employee');
@@ -322,6 +326,15 @@ create or replace package body pkg_df_workflow_api as
         apex_json.write('document_count', p_rec.document_count);
         apex_json.write('created_by', p_rec.created_by);
         apex_json.write('created_at', to_char(p_rec.created_at, 'DD-Mon-YYYY HH24:MI'));
+        apex_json.write('steps_url',
+            apex_page.get_url(
+                p_page        => 111,
+                p_clear_cache => '111',
+                p_items       => 'P111_WORKFLOW_ID',
+                p_values      => to_char(p_rec.workflow_id)
+            ));
+        apex_json.write('new_policy_url',
+            apex_page.get_url(p_page => 108, p_clear_cache => '108') || '#wf=' || p_rec.workflow_id);
 
         write_steps_array(p_rec.workflow_id);
 
@@ -515,7 +528,9 @@ create or replace package body pkg_df_workflow_api as
         apex_json.initialize_clob_output;
         apex_json.open_object;
         apex_json.write('today', to_char(trunc(sysdate), 'YYYY-MM-DD'));
+        apex_json.write('steps_page_url', apex_page.get_url(p_page => 111));
         apex_json.write('policy_page_url', apex_page.get_url(p_page => 106));
+        apex_json.write('preview_page_url', apex_page.get_url(p_page => 113));
 
         -- Workflows + KPIs
         write_workflow_list_json;
@@ -656,11 +671,42 @@ create or replace package body pkg_df_workflow_api as
         l_priority_no := nvl(json_num(l_root, 'priority_no', 'Priority No'), 100);
         l_active_yn   := case when upper(nvl(json_str(l_root, 'active_yn'), 'N')) = 'Y' then 'Y' else 'N' end;
 
-        -- Clear *_CODE display snapshots when the matching numeric ID is cleared
-        if l_company_id is null then l_company_cd := null; end if;
-        if l_unit_id is null then l_unit_cd := null; end if;
-        if l_location_id is null then l_location_cd := null; end if;
-        if l_dept_id is null then l_dept_cd := null; end if;
+        -- Resolve canonical HR display codes when numeric IDs are provided
+        if l_company_id is null then
+            l_company_cd := null;
+        elsif l_company_cd is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_company_cd from company where id = l_company_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+
+        if l_unit_id is null then
+            l_unit_cd := null;
+        elsif l_unit_cd is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_unit_cd from branch_depo where id = l_unit_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+
+        if l_location_id is null then
+            l_location_cd := null;
+        elsif l_location_cd is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30) into l_location_cd from branch_depo where id = l_location_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+
+        if l_dept_id is null then
+            l_dept_cd := null;
+        elsif l_dept_cd is null then
+            begin
+                select substr(trim(dept_name), 1, 200) into l_dept_cd from departments where id = l_dept_id;
+            exception when no_data_found then null;
+            end;
+        end if;
 
         if l_code is null then
             raise_application_error(-20231, 'Workflow Code is required.');

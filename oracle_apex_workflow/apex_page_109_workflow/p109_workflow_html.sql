@@ -50,6 +50,9 @@ begin
     sys.htp.p('    <p class="wf-subtitle">Configure document workflows, organizational scopes, priority ordering, effective windows, and versions.</p>');
     sys.htp.p('  </div>');
     sys.htp.p('  <div class="wf-actions">');
+    sys.htp.p('    <a id="wf-link-p111" href="#" class="wf-btn"><span class="fa fa-list-ol"></span> Steps (111)</a>');
+    sys.htp.p('    <a id="wf-link-p106" href="#" class="wf-btn"><span class="fa fa-shield"></span> Policies (106)</a>');
+    sys.htp.p('    <a id="wf-link-p113" href="#" class="wf-btn"><span class="fa fa-play-circle"></span> Preview (113)</a>');
     sys.htp.p('    <button type="button" id="wf-btn-toggle-sim" class="wf-btn wf-btn-indigo-soft"><span class="fa fa-crosshairs"></span> Test Match</button>');
     sys.htp.p('    <button type="button" id="wf-btn-refresh" class="wf-btn"><span class="fa fa-refresh"></span> Refresh</button>');
     sys.htp.p('    <button type="button" id="wf-btn-create" class="wf-btn wf-btn-primary"><span class="fa fa-plus"></span> New Workflow</button>');

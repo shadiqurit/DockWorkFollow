@@ -11,6 +11,9 @@ declare
     l_inactive_count number := 0;
     l_wf_count       number := 0;
     l_create_url     varchar2(4000);
+    l_wf_url         varchar2(4000);
+    l_steps_url      varchar2(4000);
+    l_preview_url    varchar2(4000);
     l_edit_url       varchar2(4000);
     l_status_cls     varchar2(40);
     l_amt_label      varchar2(120);
@@ -39,6 +42,9 @@ begin
         p_page        => 108,
         p_clear_cache => '108'
     );
+    l_wf_url      := apex_page.get_url(p_page => 109);
+    l_steps_url   := apex_page.get_url(p_page => 111);
+    l_preview_url := apex_page.get_url(p_page => 113);
 
     sys.htp.p('<div id="df-ap-root" data-page="106">');
 
@@ -55,6 +61,9 @@ begin
     sys.htp.p('    <p class="ap-subtitle">Manage amount-tiered authority ladders, organizational scopes, and effective windows for workflows.</p>');
     sys.htp.p('  </div>');
     sys.htp.p('  <div class="ap-actions">');
+    sys.htp.p('    <a class="ap-btn" href="' || ha(l_wf_url) || '"><span class="fa fa-sitemap"></span> Workflows (109)</a>');
+    sys.htp.p('    <a class="ap-btn" href="' || ha(l_steps_url) || '"><span class="fa fa-list-ol"></span> Steps (111)</a>');
+    sys.htp.p('    <a class="ap-btn" href="' || ha(l_preview_url) || '"><span class="fa fa-play-circle"></span> Preview (113)</a>');
     sys.htp.p('    <button type="button" class="ap-btn" onclick="window.location.reload()"><span class="fa fa-refresh"></span> Refresh</button>');
     sys.htp.p('    <a class="ap-btn ap-btn-primary" href="' || ha(l_create_url) || '"><span class="fa fa-plus"></span> New Approval Policy</a>');
     sys.htp.p('  </div>');
