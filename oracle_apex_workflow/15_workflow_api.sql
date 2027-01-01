@@ -26,13 +26,13 @@ select w.workflow_id,
        dt.type_name,
        dt.is_purchase_yn,
        w.company_id,
-       w.company_code,
+       coalesce(w.company_code, trim(co.code)) company_code,
        w.unit_id,
-       w.unit_code,
+       coalesce(w.unit_code, trim(br.code)) unit_code,
        w.location_id,
-       w.location_code,
+       coalesce(w.location_code, trim(loc.code)) location_code,
        w.department_id,
-       w.department_code,
+       coalesce(w.department_code, trim(dep.dept_name)) department_code,
        w.version_no,
        w.effective_from,
        w.effective_to,
@@ -50,13 +50,13 @@ select w.workflow_id,
            then 'Global (All Scopes)'
            else ltrim(
                case when w.company_id is not null
-                    then ' / Co:' || nvl(w.company_code, to_char(w.company_id)) end ||
+                    then ' / Co:' || coalesce(trim(co.code), w.company_code, trim(co.name), to_char(w.company_id)) end ||
                case when w.unit_id is not null
-                    then ' / Unit:' || nvl(w.unit_code, to_char(w.unit_id)) end ||
+                    then ' / Br:' || coalesce(trim(br.name), trim(br.code), w.unit_code, to_char(w.unit_id)) end ||
                case when w.location_id is not null
-                    then ' / Loc:' || nvl(w.location_code, to_char(w.location_id)) end ||
+                    then ' / Loc:' || coalesce(trim(loc.name), trim(loc.code), w.location_code, to_char(w.location_id)) end ||
                case when w.department_id is not null
-                    then ' / Dept:' || nvl(w.department_code, to_char(w.department_id)) end,
+                    then ' / Dept:' || coalesce(trim(dep.dept_name), w.department_code, to_char(w.department_id)) end,
                ' /')
        end scope_summary,
        case
@@ -82,7 +82,11 @@ select w.workflow_id,
        w.created_by,
        w.created_at
   from df_workflow w
-  join df_document_type dt on dt.type_id = w.type_id;
+  join df_document_type dt on dt.type_id = w.type_id
+  left join company co on co.id = w.company_id
+  left join branch_depo br on br.id = w.unit_id
+  left join branch_depo loc on loc.id = w.location_id
+  left join departments dep on dep.id = w.department_id;
 
 create or replace package pkg_df_workflow_api authid definer as
     -- Display formatting helper for step actor badges
@@ -535,95 +539,59 @@ create or replace package body pkg_df_workflow_api as
         end loop;
         apex_json.close_array;
 
-        -- Organization LOVs (swap in your org master tables here if available)
+        -- Organization LOVs (sourced from COMPANY, BRANCH_DEPO, and DEPARTMENTS)
         apex_json.open_array('companies');
         for c in (
-            select id_val, max(code_val) code_val
-              from (
-                    select company_id id_val, cast(null as varchar2(30)) code_val
-                      from v_df_employee where company_id is not null
-                    union all
-                    select company_id, company_code
-                      from df_workflow where company_id is not null
-                   )
-             group by id_val
-             order by id_val
+            select company_id, company_code, display_label
+              from v_df_company
+             order by display_label, company_id
         ) loop
             apex_json.open_object;
-            apex_json.write('id', c.id_val);
-            apex_json.write('code', c.code_val);
-            apex_json.write('label', case when c.code_val is not null
-                                          then c.code_val || ' (' || c.id_val || ')'
-                                          else 'Company ' || c.id_val end);
+            apex_json.write('id',    c.company_id);
+            apex_json.write('code',  c.company_code);
+            apex_json.write('label', c.display_label);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
 
         apex_json.open_array('units');
         for u in (
-            select id_val, max(code_val) code_val
-              from (
-                    select unit_id id_val, cast(null as varchar2(30)) code_val
-                      from v_df_employee where unit_id is not null
-                    union all
-                    select unit_id, unit_code
-                      from df_workflow where unit_id is not null
-                   )
-             group by id_val
-             order by id_val
+            select branch_depo_id, branch_code, display_label
+              from v_df_branch_depo
+             order by is_depo, display_label, branch_depo_id
         ) loop
             apex_json.open_object;
-            apex_json.write('id', u.id_val);
-            apex_json.write('code', u.code_val);
-            apex_json.write('label', case when u.code_val is not null
-                                          then u.code_val || ' (' || u.id_val || ')'
-                                          else 'Unit ' || u.id_val end);
+            apex_json.write('id',    u.branch_depo_id);
+            apex_json.write('code',  u.branch_code);
+            apex_json.write('label', u.display_label);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
 
         apex_json.open_array('locations');
         for l in (
-            select id_val, max(code_val) code_val
-              from (
-                    select location_id id_val, cast(null as varchar2(30)) code_val
-                      from v_df_employee where location_id is not null
-                    union all
-                    select location_id, location_code
-                      from df_workflow where location_id is not null
-                   )
-             group by id_val
-             order by id_val
+            select branch_depo_id, branch_code, display_label
+              from v_df_branch_depo
+             order by is_depo, display_label, branch_depo_id
         ) loop
             apex_json.open_object;
-            apex_json.write('id', l.id_val);
-            apex_json.write('code', l.code_val);
-            apex_json.write('label', case when l.code_val is not null
-                                          then l.code_val || ' (' || l.id_val || ')'
-                                          else 'Location ' || l.id_val end);
+            apex_json.write('id',    l.branch_depo_id);
+            apex_json.write('code',  l.branch_code);
+            apex_json.write('label', l.display_label);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
 
         apex_json.open_array('departments');
         for d in (
-            select id_val, max(code_val) code_val
-              from (
-                    select department_id id_val, cast(null as varchar2(200)) code_val
-                      from v_df_employee where department_id is not null
-                    union all
-                    select department_id, department_code
-                      from df_workflow where department_id is not null
-                   )
-             group by id_val
-             order by id_val
+            select department_id, department_name, display_label
+              from v_df_department
+             order by display_label, department_id
         ) loop
             apex_json.open_object;
-            apex_json.write('id', d.id_val);
-            apex_json.write('code', d.code_val);
-            apex_json.write('label', case when d.code_val is not null
-                                          then d.code_val || ' (' || d.id_val || ')'
-                                          else 'Department ' || d.id_val end);
+            apex_json.write('id',    d.department_id);
+            apex_json.write('code',  d.department_name);
+            apex_json.write('label', d.display_label);
             apex_json.close_object;
         end loop;
         apex_json.close_array;

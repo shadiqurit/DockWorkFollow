@@ -607,6 +607,8 @@ window.DFItemsExpertsPage = (function () {
       "        </div>" +
       '        <div class="ie-ex-sub">' +
       '          <span>Rank #' + rankNum + "</span>" +
+                 (ex.designation_name ? '<span><span class="fa fa-briefcase"></span> ' + esc(ex.designation_name) + "</span>" : "") +
+                 (ex.emp_department_name ? '<span><span class="fa fa-sitemap"></span> ' + esc(ex.emp_department_name) + "</span>" : "") +
                  (ex.email ? '<span><span class="fa fa-envelope-o"></span> ' + esc(ex.email) + "</span>" : "") +
       "        </div>" +
       "      </div>" +
@@ -695,6 +697,8 @@ window.DFItemsExpertsPage = (function () {
         "  <td>" +
         '    <div style="font-weight:700;">' + esc(ex.employee_name) + "</div>" +
         '    <div class="ie-help">' + esc(ex.emp_id) +
+             (ex.designation_name ? " &middot; " + esc(ex.designation_name) : "") +
+             (ex.emp_department_name ? " (" + esc(ex.emp_department_name) + ")" : "") +
              (ex.emp_active_yn === "N" ? ' <span class="ie-badge ie-badge-expired">HR Inactive</span>' : "") +
         "    </div>" +
         "  </td>" +
@@ -990,10 +994,12 @@ window.DFItemsExpertsPage = (function () {
         '<div>' +
         '  <div style="font-weight:700;font-size:13px;">' + esc(empObj.name || empObj.code) + ' <span class="ie-item-code">' + esc(empObj.code) + "</span></div>" +
         '  <div class="ie-help">' +
+             (empObj.designation_name ? esc(empObj.designation_name) + " | " : "") +
+             (empObj.department_name ? esc(empObj.department_name) + " | " : "") +
              (empObj.email ? esc(empObj.email) + " | " : "") +
-             (empObj.company_id ? "Co:" + esc(empObj.company_id) + " " : "") +
-             (empObj.unit_id ? "Unit:" + esc(empObj.unit_id) + " " : "") +
-             (empObj.location_id ? "Loc:" + esc(empObj.location_id) : "") +
+             (empObj.company_id ? "Co:" + esc(empObj.company_code || empObj.company_id) + " " : "") +
+             (empObj.unit_id ? "Br:" + esc(empObj.unit_code || empObj.unit_id) + " " : "") +
+             (empObj.location_id ? "Loc:" + esc(empObj.location_code || empObj.location_id) : "") +
         "  </div>" +
         "</div>" +
         '<button type="button" class="ie-btn ie-btn-xs ie-btn-ghost" id="f-ex-emp-clear" title="Change employee"><span class="fa fa-times"></span></button>';
@@ -1036,14 +1042,18 @@ window.DFItemsExpertsPage = (function () {
       for (var i = 0; i < list.length; i++) {
         var e = list[i];
         var scopeHint = [];
-        if (e.company_id) scopeHint.push("Co:" + e.company_id);
-        if (e.unit_id) scopeHint.push("Unit:" + e.unit_id);
-        if (e.location_id) scopeHint.push("Loc:" + e.location_id);
+        if (e.company_id) scopeHint.push("Co:" + (e.company_code || e.company_id));
+        if (e.unit_id) scopeHint.push("Br:" + (e.unit_code || e.unit_id));
+        if (e.location_id) scopeHint.push("Loc:" + (e.location_code || e.location_id));
+        var roleSub = [];
+        if (e.designation_name) roleSub.push(e.designation_name);
+        if (e.department_name) roleSub.push(e.department_name);
+        if (e.email) roleSub.push(e.email);
         html.push(
           '<div class="ie-emp-opt" data-emp-idx="' + i + '">' +
           '  <div>' +
           '    <div class="ie-emp-opt-title">' + esc(e.name) + ' <span class="ie-item-code">' + esc(e.code) + "</span></div>" +
-          '    <div class="ie-emp-opt-sub">' + esc(e.email || "") + "</div>" +
+          '    <div class="ie-emp-opt-sub">' + esc(roleSub.join(" | ")) + "</div>" +
           "  </div>" +
           '  <span class="ie-help">' + esc(scopeHint.join(" / ")) + "</span>" +
           "</div>"
@@ -1082,6 +1092,8 @@ window.DFItemsExpertsPage = (function () {
       setSelectedEmployee({
         code: expertObj.emp_id,
         name: expertObj.employee_name,
+        designation_name: expertObj.designation_name,
+        department_name: expertObj.emp_department_name,
         email: expertObj.email
       });
       setExpertTier(expertObj.primary_yn);

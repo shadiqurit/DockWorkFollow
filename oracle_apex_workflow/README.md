@@ -2,14 +2,15 @@
 
 Clean, normalized document approval workflow engine for **Oracle Database 19c** and **Oracle APEX 21.2**.
 
-Integrates directly with `EMPLOYEES` (`EMP_ID` as `VARCHAR2(30)`, numeric org IDs):
+Integrates directly with HRMS master tables (`EMPLOYEES`, `COMPANY`, `DEPARTMENTS`, `DESIGNATIONS`, `BRANCH_DEPO`):
 
-| Workflow field | `EMPLOYEES` column |
-|---|---|
-| `DEPARTMENT_ID` | `DEPT_ID` |
-| `UNIT_ID` | `BRANCH_ID` |
-| `COMPANY_ID` | `COM_ID` |
-| `LOCATION_ID` | `LOC_ID` |
+| Workflow field | `EMPLOYEES` column | HR Master Table | Reference View |
+|---|---|---|---|
+| `COMPANY_ID` | `COM_ID` | `COMPANY` (`ID`, `CODE`, `NAME`) | `V_DF_COMPANY` |
+| `DEPARTMENT_ID` | `DEPT_ID` | `DEPARTMENTS` (`ID`, `DEPT_NAME`, `COM_ID`) | `V_DF_DEPARTMENT` |
+| `UNIT_ID` | `BRANCH_ID` | `BRANCH_DEPO` (`ID`, `CODE`, `NAME`, `IS_DEPO`) | `V_DF_BRANCH_DEPO` |
+| `LOCATION_ID` | `LOC_ID` | `BRANCH_DEPO` (`ID`, `CODE`, `NAME`, `IS_DEPO`) | `V_DF_BRANCH_DEPO` |
+| `DESIGNATION_ID` | `DESIG_ID` | `DESIGNATIONS` (`ID`, `CODE`, `DESIGNATION`) | `V_DF_DESIGNATION` |
 
 ## Quick Deploy / Upgrade (Already-Installed Database)
 

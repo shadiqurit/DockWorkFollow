@@ -1,14 +1,34 @@
--- Validates the HR contract used by the workflow. Makes no changes to EMPLOYEES.
+-- Validates the HR and Organization master contract used by the workflow.
+-- Makes no changes to HR tables (EMPLOYEES, COMPANY, DEPARTMENTS, DESIGNATIONS, BRANCH_DEPO).
 -- Safe for Oracle APEX SQL Workshop, SQLcl, and SQL*Plus.
 
 declare
     l_missing varchar2(4000);
     l_count   number;
 begin
-    select count(*) into l_count from user_tables where table_name = 'EMPLOYEES';
-    if l_count = 0 then
-        raise_application_error(-20980, 'Required table EMPLOYEES does not exist in this schema.');
-    end if;
+    for t in (
+        select column_value table_name
+          from table(sys.odcivarchar2list(
+            'EMPLOYEES', 'COMPANY', 'DEPARTMENTS', 'DESIGNATIONS', 'BRANCH_DEPO'))
+    ) loop
+        select count(*)
+          into l_count
+          from all_tables
+         where table_name = t.table_name
+           and owner in (user, 'HRMS');
+
+        if l_count = 0 then
+            select count(*)
+              into l_count
+              from user_synonyms
+             where synonym_name = t.table_name;
+        end if;
+
+        if l_count = 0 then
+            raise_application_error(-20980,
+                'Required HR/Org table ' || t.table_name || ' is not accessible in this schema.');
+        end if;
+    end loop;
 
     for c in (
         select column_value column_name
@@ -35,6 +55,7 @@ begin
             'EMPLOYEES has duplicate active EMP_ID values. Resolve them before installing workflow.');
     end if;
 
-    dbms_output.put_line('EMPLOYEES contract is valid (DEPT_ID=dept, BRANCH_ID=unit, COM_ID=company, LOC_ID=location).');
+    dbms_output.put_line(
+        'HR/Org contract is valid (EMPLOYEES + COMPANY + DEPARTMENTS + DESIGNATIONS + BRANCH_DEPO).');
 end;
 /

@@ -28,11 +28,11 @@ select r.rule_id,
        r.rule_name,
        r.approval_mode,
        r.company_id,
-       r.company_code,
+       coalesce(r.company_code, trim(co.code)) company_code,
        r.unit_id,
-       r.unit_code,
+       coalesce(r.unit_code, trim(br.code)) unit_code,
        r.location_id,
-       r.location_code,
+       coalesce(r.location_code, trim(loc.code)) location_code,
        r.item_category_id,
        r.item_category_code,
        r.item_id,
@@ -58,11 +58,11 @@ select r.rule_id,
            then 'Global (All Scopes)'
            else ltrim(
                case when r.company_id is not null
-                    then ' / Co:' || nvl(r.company_code, to_char(r.company_id)) end ||
+                    then ' / Co:' || coalesce(trim(co.code), r.company_code, trim(co.name), to_char(r.company_id)) end ||
                case when r.unit_id is not null
-                    then ' / Unit:' || nvl(r.unit_code, to_char(r.unit_id)) end ||
+                    then ' / Br:' || coalesce(trim(br.name), trim(br.code), r.unit_code, to_char(r.unit_id)) end ||
                case when r.location_id is not null
-                    then ' / Loc:' || nvl(r.location_code, to_char(r.location_id)) end ||
+                    then ' / Loc:' || coalesce(trim(loc.name), trim(loc.code), r.location_code, to_char(r.location_id)) end ||
                case when r.item_category_id is not null
                     then ' / Cat:' || nvl(r.item_category_code, to_char(r.item_category_id)) end ||
                case when r.item_id is not null
@@ -87,7 +87,10 @@ select r.rule_id,
   from df_approval_rule r
   join df_workflow w on w.workflow_id = r.workflow_id
   join df_document_type dt on dt.type_id = w.type_id
-  left join df_item i on i.item_id = r.item_id;
+  left join df_item i on i.item_id = r.item_id
+  left join company co on co.id = r.company_id
+  left join branch_depo br on br.id = r.unit_id
+  left join branch_depo loc on loc.id = r.location_id;
 
 create or replace package pkg_df_approval_rule_api authid definer as
     -- Display formatting helpers for UI regions
@@ -557,54 +560,45 @@ create or replace package body pkg_df_approval_rule_api as
         end loop;
         apex_json.close_array;
 
-        -- Organization LOVs (swap in your organization master tables here if available)
+        -- Organization LOVs (sourced from COMPANY and BRANCH_DEPO master tables)
         apex_json.open_array('companies');
         for c in (
-            select distinct id_val
-              from (
-                    select company_id id_val from v_df_employee where company_id is not null
-                    union
-                    select l_rule.company_id from dual where l_rule.company_id is not null
-                   )
-             order by id_val
+            select company_id, company_code, display_label
+              from v_df_company
+             order by display_label, company_id
         ) loop
             apex_json.open_object;
-            apex_json.write('id', c.id_val);
-            apex_json.write('label', 'Company ' || c.id_val);
+            apex_json.write('id',    c.company_id);
+            apex_json.write('code',  c.company_code);
+            apex_json.write('label', c.display_label);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
 
         apex_json.open_array('units');
         for u in (
-            select distinct id_val
-              from (
-                    select unit_id id_val from v_df_employee where unit_id is not null
-                    union
-                    select l_rule.unit_id from dual where l_rule.unit_id is not null
-                   )
-             order by id_val
+            select branch_depo_id, branch_code, display_label
+              from v_df_branch_depo
+             order by is_depo, display_label, branch_depo_id
         ) loop
             apex_json.open_object;
-            apex_json.write('id', u.id_val);
-            apex_json.write('label', 'Unit ' || u.id_val);
+            apex_json.write('id',    u.branch_depo_id);
+            apex_json.write('code',  u.branch_code);
+            apex_json.write('label', u.display_label);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
 
         apex_json.open_array('locations');
         for l in (
-            select distinct id_val
-              from (
-                    select location_id id_val from v_df_employee where location_id is not null
-                    union
-                    select l_rule.location_id from dual where l_rule.location_id is not null
-                   )
-             order by id_val
+            select branch_depo_id, branch_code, display_label
+              from v_df_branch_depo
+             order by is_depo, display_label, branch_depo_id
         ) loop
             apex_json.open_object;
-            apex_json.write('id', l.id_val);
-            apex_json.write('label', 'Location ' || l.id_val);
+            apex_json.write('id',    l.branch_depo_id);
+            apex_json.write('code',  l.branch_code);
+            apex_json.write('label', l.display_label);
             apex_json.close_object;
         end loop;
         apex_json.close_array;

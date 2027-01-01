@@ -103,6 +103,14 @@ create or replace package body pkg_df_document as
         l_emp_unit_id employees.branch_id%type;
         l_emp_company_id employees.com_id%type;
         l_emp_location_id employees.loc_id%type;
+        l_dept_id number;
+        l_unit_id number;
+        l_comp_id number;
+        l_loc_id  number;
+        l_dept_code df_document.department_code%type := trim(p_department_code);
+        l_unit_code df_document.unit_code%type       := trim(p_unit_code);
+        l_comp_code df_document.company_code%type    := trim(p_company_code);
+        l_loc_code  df_document.location_code%type   := trim(p_location_code);
     begin
         if trim(p_subject) is null or trim(p_creator_emp_id) is null then
             raise_application_error(-20013, 'Subject and creator employee are required.');
@@ -124,6 +132,49 @@ create or replace package body pkg_df_document as
             raise_application_error(-20014, 'Document type is missing or inactive.');
         end if;
 
+        l_dept_id := nvl(p_department_id, l_emp_department_id);
+        l_unit_id := nvl(p_unit_id, l_emp_unit_id);
+        l_comp_id := nvl(p_company_id, l_emp_company_id);
+        l_loc_id  := nvl(p_location_id, l_emp_location_id);
+
+        -- Auto-populate readable org code snapshots from HR master tables when omitted
+        if l_comp_id is not null and l_comp_code is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30)
+                  into l_comp_code
+                  from company
+                 where id = l_comp_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+        if l_unit_id is not null and l_unit_code is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30)
+                  into l_unit_code
+                  from branch_depo
+                 where id = l_unit_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+        if l_loc_id is not null and l_loc_code is null then
+            begin
+                select substr(nvl(trim(code), trim(name)), 1, 30)
+                  into l_loc_code
+                  from branch_depo
+                 where id = l_loc_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+        if l_dept_id is not null and l_dept_code is null then
+            begin
+                select substr(trim(dept_name), 1, 200)
+                  into l_dept_code
+                  from departments
+                 where id = l_dept_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+
         insert into df_document(
             type_id, subject, body_clob, creator_emp_id,
             department_id, department_code, unit_id, unit_code,
@@ -132,10 +183,10 @@ create or replace package body pkg_df_document as
             confidentiality_level, total_amount, currency_code)
         values (
             p_type_id, trim(p_subject), p_body_clob, upper(trim(p_creator_emp_id)),
-            nvl(p_department_id,l_emp_department_id), p_department_code,
-            nvl(p_unit_id,l_emp_unit_id), p_unit_code,
-            nvl(p_company_id,l_emp_company_id), p_company_code,
-            nvl(p_location_id,l_emp_location_id), p_location_code,
+            l_dept_id, l_dept_code,
+            l_unit_id, l_unit_code,
+            l_comp_id, l_comp_code,
+            l_loc_id, l_loc_code,
             nvl(p_document_date, trunc(sysdate)), upper(trim(p_priority_code)),
             upper(trim(p_confidentiality_level)), p_total_amount, upper(trim(p_currency_code)))
         returning document_id into p_document_id;
@@ -257,11 +308,33 @@ create or replace package body pkg_df_document as
         l_active_yn    df_number_format.active_yn%type;
         l_comp_token   varchar2(40);
         l_loc_token    varchar2(40);
+        l_eff_comp_cd  varchar2(30) := upper(trim(p_company_code));
+        l_eff_loc_cd   varchar2(30) := upper(trim(p_location_code));
         l_period       varchar2(12);
         l_next         number;
         l_result       varchar2(200);
         l_tpl_id       number;
     begin
+        -- Resolve canonical codes from COMPANY and BRANCH_DEPO when omitted
+        if l_eff_comp_cd is null and p_company_id is not null then
+            begin
+                select upper(substr(nvl(trim(code), trim(name)), 1, 30))
+                  into l_eff_comp_cd
+                  from company
+                 where id = p_company_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+        if l_eff_loc_cd is null and p_location_id is not null then
+            begin
+                select upper(substr(nvl(trim(code), trim(name)), 1, 30))
+                  into l_eff_loc_cd
+                  from branch_depo
+                 where id = p_location_id;
+            exception when no_data_found then null;
+            end;
+        end if;
+
         -- Try exact (type_id, company_id, location_id) counter first.
         begin
             select number_format_id, prefix, reset_type, format_mask,
@@ -335,8 +408,8 @@ create or replace package body pkg_df_document as
                             prefix, reset_type, format_mask, sequence_width,
                             last_period, last_number, active_yn)
                         values (
-                            p_type_id, p_company_id, upper(trim(p_company_code)),
-                            p_location_id, upper(trim(p_location_code)),
+                            p_type_id, p_company_id, l_eff_comp_cd,
+                            p_location_id, l_eff_loc_cd,
                             l_prefix, l_reset_type, l_mask, l_width,
                             null, 0, 'Y')
                         returning number_format_id, last_period, last_number,
@@ -359,17 +432,17 @@ create or replace package body pkg_df_document as
         update df_number_format
            set last_period = l_period,
                last_number = l_next,
-               company_code = nvl(company_code, upper(trim(p_company_code))),
-               location_code = nvl(location_code, upper(trim(p_location_code)))
+               company_code = nvl(company_code, l_eff_comp_cd),
+               location_code = nvl(location_code, l_eff_loc_cd)
          where number_format_id = l_format_id;
 
         l_comp_token := coalesce(
             upper(trim(l_comp_code)),
-            upper(trim(p_company_code)),
+            l_eff_comp_cd,
             case when p_company_id is not null then 'C' || to_char(p_company_id) end);
         l_loc_token := coalesce(
             upper(trim(l_loc_code)),
-            upper(trim(p_location_code)),
+            l_eff_loc_cd,
             case when p_location_id is not null then 'L' || to_char(p_location_id) end);
 
         l_result := replace(l_mask, '{PREFIX}', l_prefix);

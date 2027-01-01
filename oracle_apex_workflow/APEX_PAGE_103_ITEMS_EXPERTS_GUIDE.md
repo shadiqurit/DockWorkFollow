@@ -77,9 +77,14 @@ In **Shared Components → Static Application Files**, upload:
 
 ---
 
-## Step 4 — Optional: Connect Dedicated Organization Master Tables
+## Step 4 — HR / Organization Master Table Integration
 
-In `PKG_DF_ITEM_EXPERT_API.GET_PAGE_BOOTSTRAP_JSON` inside [`18_item_expert_api.sql`](18_item_expert_api.sql), the `companies`, `units`, `locations`, and `departments` JSON arrays load in a single fast `GROUPING SETS` pass over active `EMPLOYEES`, enriched with readable codes from `DF_ITEM`, `DF_ITEM_EXPERT`, `DF_WORKFLOW`, and `DF_ROLE_ASSIGNMENT`. If your schema has dedicated organization master tables, replace only those loops in `18_item_expert_api.sql` — no HTML, CSS, or JS changes are required.
+Page 103 automatically reads real organization names, codes, and employee designations directly from the HRMS reference views defined in [`07_apex_views.sql`](07_apex_views.sql):
+
+- **Companies:** `V_DF_COMPANY` → `COMPANY` (`ID`, `CODE`, `NAME`)
+- **Units / Branches & Locations / Depots:** `V_DF_BRANCH_DEPO` → `BRANCH_DEPO` (`ID`, `CODE`, `NAME`, `IS_DEPO`)
+- **Departments:** `V_DF_DEPARTMENT` → `DEPARTMENTS` (`ID`, `DEPT_NAME`, `COM_ID`)
+- **Employee Designations:** `DESIGNATIONS` (`ID`, `CODE`, `DESIGNATION`) joined in `V_DF_ITEM_EXPERT_ADMIN` and `SEARCH_EMPLOYEES`
 
 ---
 

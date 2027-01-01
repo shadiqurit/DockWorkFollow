@@ -25,11 +25,14 @@ select i.item_id,
        i.category_id,
        i.category_code,
        i.department_id,
-       i.department_code,
+       coalesce(i.department_code, trim(dep.dept_name)) department_code,
+       trim(dep.dept_name) department_name,
        i.company_id,
-       i.company_code,
+       coalesce(i.company_code, trim(co.code)) company_code,
+       trim(co.name) company_name,
        i.unit_id,
-       i.unit_code,
+       coalesce(i.unit_code, trim(br.code)) unit_code,
+       trim(br.name) unit_name,
        i.legacy_item_id,
        i.active_yn,
        case
@@ -39,11 +42,11 @@ select i.item_id,
            then 'All Org Units'
            else ltrim(
                case when i.company_id is not null
-                    then ' / Co:' || nvl(i.company_code, to_char(i.company_id)) end ||
+                    then ' / Co:' || coalesce(trim(co.code), i.company_code, trim(co.name), to_char(i.company_id)) end ||
                case when i.unit_id is not null
-                    then ' / Unit:' || nvl(i.unit_code, to_char(i.unit_id)) end ||
+                    then ' / Br:' || coalesce(trim(br.name), trim(br.code), i.unit_code, to_char(i.unit_id)) end ||
                case when i.department_id is not null
-                    then ' / Dept:' || nvl(i.department_code, to_char(i.department_id)) end,
+                    then ' / Dept:' || coalesce(trim(dep.dept_name), i.department_code, to_char(i.department_id)) end,
                ' /')
        end org_summary,
        (select count(*)
@@ -67,7 +70,10 @@ select i.item_id,
         (select count(*) from df_purchase_item pi where pi.item_id = i.item_id)) purchase_usage_count,
        i.created_by,
        i.created_at
-  from df_item i;
+  from df_item i
+  left join company co on co.id = i.company_id
+  left join branch_depo br on br.id = i.unit_id
+  left join departments dep on dep.id = i.department_id;
 
 create or replace view v_df_item_expert_admin as
 select ie.item_expert_id,
@@ -79,15 +85,20 @@ select ie.item_expert_id,
        i.active_yn item_active_yn,
        upper(ie.emp_id) emp_id,
        emp.employee_name,
+       emp.designation_name,
+       emp.emp_department_name,
        emp.email,
        emp.mobile,
        nvl(emp.active_yn, 'N') emp_active_yn,
        ie.company_id,
-       ie.company_code,
+       coalesce(ie.company_code, trim(co.code)) company_code,
+       trim(co.name) company_name,
        ie.unit_id,
-       ie.unit_code,
+       coalesce(ie.unit_code, trim(br.code)) unit_code,
+       trim(br.name) unit_name,
        ie.location_id,
-       ie.location_code,
+       coalesce(ie.location_code, trim(loc.code)) location_code,
+       trim(loc.name) location_name,
        ie.primary_yn,
        ie.priority_no,
        ie.effective_from,
@@ -103,11 +114,11 @@ select ie.item_expert_id,
            then 'Global (All Locations)'
            else ltrim(
                case when ie.company_id is not null
-                    then ' / Co:' || nvl(ie.company_code, to_char(ie.company_id)) end ||
+                    then ' / Co:' || coalesce(trim(co.code), ie.company_code, trim(co.name), to_char(ie.company_id)) end ||
                case when ie.unit_id is not null
-                    then ' / Unit:' || nvl(ie.unit_code, to_char(ie.unit_id)) end ||
+                    then ' / Br:' || coalesce(trim(br.name), trim(br.code), ie.unit_code, to_char(ie.unit_id)) end ||
                case when ie.location_id is not null
-                    then ' / Loc:' || nvl(ie.location_code, to_char(ie.location_id)) end,
+                    then ' / Loc:' || coalesce(trim(loc.name), trim(loc.code), ie.location_code, to_char(ie.location_id)) end,
                ' /')
        end scope_summary,
        case
@@ -120,12 +131,19 @@ select ie.item_expert_id,
        ie.created_at
   from df_item_expert ie
   join df_item i on i.item_id = ie.item_id
+  left join company co on co.id = ie.company_id
+  left join branch_depo br on br.id = ie.unit_id
+  left join branch_depo loc on loc.id = ie.location_id
   outer apply (
       select trim(e.f_name || ' ' || e.l_name) employee_name,
+             trim(des.designation) designation_name,
+             trim(edep.dept_name) emp_department_name,
              e.email,
              e.mobile,
              case when nvl(e.status, 0) = 1 then 'Y' else 'N' end active_yn
         from employees e
+        left join designations des on des.id = e.desig_id
+        left join departments edep on edep.id = e.dept_id
        where upper(e.emp_id) = upper(ie.emp_id)
        order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
                 e.upd_date desc nulls last,
@@ -543,6 +561,8 @@ create or replace package body pkg_df_item_expert_api as
             apex_json.write('item_active_yn',      ex.item_active_yn);
             apex_json.write('emp_id',              ex.emp_id);
             apex_json.write('employee_name',       nvl(ex.employee_name, ex.emp_id));
+            apex_json.write('designation_name',    ex.designation_name);
+            apex_json.write('emp_department_name', ex.emp_department_name);
             apex_json.write('email',               ex.email);
             apex_json.write('mobile',              ex.mobile);
             apex_json.write('emp_active_yn',       ex.emp_active_yn);
@@ -571,7 +591,7 @@ create or replace package body pkg_df_item_expert_api as
     end write_dashboard_data_json;
 
     -- -------------------------------------------------------------------------
-    -- Fast Active Employee Search (capped at 25 rows, avoids full window sort)
+    -- Fast Active Employee Search (capped at 25 rows, includes Designation and Dept)
     -- -------------------------------------------------------------------------
     procedure write_employee_search_json(p_query in varchar2) is
         l_q varchar2(120) := upper(trim(p_query));
@@ -579,25 +599,38 @@ create or replace package body pkg_df_item_expert_api as
         apex_json.open_array('employees');
         if l_q is not null and length(l_q) >= 1 then
             for e in (
-                select emp_code, employee_name, email,
-                       company_id, unit_id, location_id, department_id
+                select emp_code, employee_name, designation_name, department_name, email,
+                       company_id, company_code, unit_id, unit_code,
+                       location_id, location_code, department_id
                   from (
                         select upper(emp.emp_id) emp_code,
                                trim(emp.f_name || ' ' || emp.l_name) employee_name,
+                               trim(des.designation) designation_name,
+                               trim(dep.dept_name) department_name,
                                emp.email,
                                emp.com_id company_id,
+                               trim(co.code) company_code,
                                emp.branch_id unit_id,
+                               trim(br.code) unit_code,
                                emp.loc_id location_id,
+                               trim(loc.code) location_code,
                                emp.dept_id department_id,
                                row_number() over (
                                    partition by upper(emp.emp_id)
                                    order by emp.upd_date desc nulls last, emp.id desc
                                ) rn
                           from employees emp
+                          left join designations des on des.id = emp.desig_id
+                          left join departments dep on dep.id = emp.dept_id
+                          left join company co on co.id = emp.com_id
+                          left join branch_depo br on br.id = emp.branch_id
+                          left join branch_depo loc on loc.id = emp.loc_id
                          where nvl(emp.status, 0) = 1
                            and emp.emp_id is not null
                            and (upper(emp.emp_id) like '%' || l_q || '%'
                              or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
+                             or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
+                             or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
                              or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
                        )
                  where rn = 1
@@ -607,13 +640,18 @@ create or replace package body pkg_df_item_expert_api as
                  fetch first 25 rows only
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',          e.emp_code);
-                apex_json.write('name',          nvl(e.employee_name, e.emp_code));
-                apex_json.write('email',         e.email);
-                apex_json.write('company_id',    e.company_id);
-                apex_json.write('unit_id',       e.unit_id);
-                apex_json.write('location_id',   e.location_id);
-                apex_json.write('department_id', e.department_id);
+                apex_json.write('code',             e.emp_code);
+                apex_json.write('name',             nvl(e.employee_name, e.emp_code));
+                apex_json.write('designation_name', e.designation_name);
+                apex_json.write('department_name',  e.department_name);
+                apex_json.write('email',            e.email);
+                apex_json.write('company_id',       e.company_id);
+                apex_json.write('company_code',     e.company_code);
+                apex_json.write('unit_id',          e.unit_id);
+                apex_json.write('unit_code',        e.unit_code);
+                apex_json.write('location_id',      e.location_id);
+                apex_json.write('location_code',    e.location_code);
+                apex_json.write('department_id',    e.department_id);
                 apex_json.close_object;
             end loop;
         end if;
@@ -621,96 +659,11 @@ create or replace package body pkg_df_item_expert_api as
     end write_employee_search_json;
 
     -- -------------------------------------------------------------------------
-    -- Page 103 Bootstrap JSON Provider (Single-Pass Fast Org LOVs + Data)
+    -- Page 103 Bootstrap JSON Provider (Sourced from COMPANY, BRANCH_DEPO, DEPARTMENTS)
     -- -------------------------------------------------------------------------
     function get_page_bootstrap_json return clob is
         l_json_clob clob;
-
-        type t_code_map is table of varchar2(200) index by pls_integer;
-        l_comp_map  t_code_map;
-        l_unit_map  t_code_map;
-        l_loc_map   t_code_map;
-        l_dept_map  t_code_map;
-
-        procedure put_org(p_map in out nocopy t_code_map, p_id in number, p_code in varchar2) is
-            l_idx pls_integer;
-        begin
-            if p_id is null then
-                return;
-            end if;
-            l_idx := trunc(p_id);
-            if not p_map.exists(l_idx) then
-                p_map(l_idx) := p_code;
-            elsif p_map(l_idx) is null and p_code is not null then
-                p_map(l_idx) := p_code;
-            end if;
-        exception
-            when value_error then null;
-        end;
-
-        procedure write_org_array(p_key in varchar2, p_prefix in varchar2, p_map in t_code_map) is
-            l_id   pls_integer;
-            l_code varchar2(200);
-        begin
-            apex_json.open_array(p_key);
-            l_id := p_map.first;
-            while l_id is not null loop
-                l_code := p_map(l_id);
-                apex_json.open_object;
-                apex_json.write('id',    l_id);
-                apex_json.write('code',  l_code);
-                apex_json.write('label', case when l_code is not null
-                                              then l_code || ' (ID ' || l_id || ')'
-                                              else p_prefix || ' ' || l_id end);
-                apex_json.close_object;
-                l_id := p_map.next(l_id);
-            end loop;
-            apex_json.close_array;
-        end;
     begin
-        -- Single pass over active EMPLOYEES using GROUPING SETS (fast on large HR tables)
-        for g in (
-            select grouping_id(com_id, branch_id, loc_id, dept_id) gid,
-                   com_id, branch_id, loc_id, dept_id
-              from employees
-             where nvl(status, 0) = 1
-             group by grouping sets ((com_id), (branch_id), (loc_id), (dept_id))
-        ) loop
-            if    g.gid = 7  then put_org(l_comp_map, g.com_id,    null);
-            elsif g.gid = 11 then put_org(l_unit_map, g.branch_id, null);
-            elsif g.gid = 13 then put_org(l_loc_map,  g.loc_id,    null);
-            elsif g.gid = 14 then put_org(l_dept_map, g.dept_id,   null);
-            end if;
-        end loop;
-
-        -- Enrich org labels with readable codes from config tables
-        for r in (
-            select company_id, company_code, unit_id, unit_code,
-                   cast(null as number) location_id, cast(null as varchar2(30)) location_code,
-                   department_id, department_code
-              from df_item
-            union all
-            select company_id, company_code, unit_id, unit_code,
-                   location_id, location_code,
-                   cast(null as number), cast(null as varchar2(200))
-              from df_item_expert
-            union all
-            select company_id, company_code, unit_id, unit_code,
-                   location_id, location_code,
-                   department_id, department_code
-              from df_workflow
-            union all
-            select company_id, company_code, unit_id, unit_code,
-                   location_id, location_code,
-                   department_id, department_code
-              from df_role_assignment
-        ) loop
-            put_org(l_comp_map, r.company_id,    r.company_code);
-            put_org(l_unit_map, r.unit_id,       r.unit_code);
-            put_org(l_loc_map,  r.location_id,   r.location_code);
-            put_org(l_dept_map, r.department_id, r.department_code);
-        end loop;
-
         apex_json.initialize_clob_output;
         apex_json.open_object;
         apex_json.write('today',        to_char(trunc(sysdate), 'YYYY-MM-DD'));
@@ -720,11 +673,62 @@ create or replace package body pkg_df_item_expert_api as
         -- KPIs, Categories, Items, and Item Experts
         write_dashboard_data_json;
 
-        -- Organization LOVs (swap in dedicated org master tables here if available)
-        write_org_array('companies',   'Company',    l_comp_map);
-        write_org_array('units',       'Unit',       l_unit_map);
-        write_org_array('locations',   'Location',   l_loc_map);
-        write_org_array('departments', 'Department', l_dept_map);
+        -- Organization LOVs sourced directly from HR master tables
+        apex_json.open_array('companies');
+        for c in (
+            select company_id, company_code, display_label
+              from v_df_company
+             order by display_label, company_id
+        ) loop
+            apex_json.open_object;
+            apex_json.write('id',    c.company_id);
+            apex_json.write('code',  c.company_code);
+            apex_json.write('label', c.display_label);
+            apex_json.close_object;
+        end loop;
+        apex_json.close_array;
+
+        apex_json.open_array('units');
+        for u in (
+            select branch_depo_id, branch_code, display_label
+              from v_df_branch_depo
+             order by is_depo, display_label, branch_depo_id
+        ) loop
+            apex_json.open_object;
+            apex_json.write('id',    u.branch_depo_id);
+            apex_json.write('code',  u.branch_code);
+            apex_json.write('label', u.display_label);
+            apex_json.close_object;
+        end loop;
+        apex_json.close_array;
+
+        apex_json.open_array('locations');
+        for l in (
+            select branch_depo_id, branch_code, display_label
+              from v_df_branch_depo
+             order by is_depo, display_label, branch_depo_id
+        ) loop
+            apex_json.open_object;
+            apex_json.write('id',    l.branch_depo_id);
+            apex_json.write('code',  l.branch_code);
+            apex_json.write('label', l.display_label);
+            apex_json.close_object;
+        end loop;
+        apex_json.close_array;
+
+        apex_json.open_array('departments');
+        for d in (
+            select department_id, department_name, display_label
+              from v_df_department
+             order by display_label, department_id
+        ) loop
+            apex_json.open_object;
+            apex_json.write('id',    d.department_id);
+            apex_json.write('code',  d.department_name);
+            apex_json.write('label', d.display_label);
+            apex_json.close_object;
+        end loop;
+        apex_json.close_array;
 
         apex_json.close_object;
         l_json_clob := replace(apex_json.get_clob_output, '</', '<\/');

@@ -1,7 +1,80 @@
+-- =============================================================================
+-- HR / Organization Reference Views, Security Package, and APEX Reporting Views
+-- Master tables referenced:
+--   EMPLOYEES, COMPANY, DEPARTMENTS, DESIGNATIONS, BRANCH_DEPO
+--   (Both EMPLOYEES.BRANCH_ID [unit] and EMPLOYEES.LOC_ID [location] -> BRANCH_DEPO.ID)
+-- =============================================================================
+
+create or replace view v_df_company as
+select c.id company_id,
+       trim(c.code) company_code,
+       trim(c.name) company_name,
+       case
+           when trim(c.code) is not null and trim(c.name) is not null
+           then trim(c.code) || ' - ' || trim(c.name)
+           else coalesce(trim(c.name), trim(c.code), 'Company ' || c.id)
+       end display_label
+  from company c;
+
+create or replace view v_df_department as
+select d.id department_id,
+       trim(d.dept_name) department_name,
+       d.com_id company_id,
+       trim(c.code) company_code,
+       trim(c.name) company_name,
+       case
+           when trim(c.code) is not null and trim(d.dept_name) is not null
+           then trim(d.dept_name) || ' (' || trim(c.code) || ')'
+           else coalesce(trim(d.dept_name), 'Department ' || d.id)
+       end display_label
+  from departments d
+  left join company c on c.id = d.com_id;
+
+create or replace view v_df_designation as
+select g.id designation_id,
+       trim(g.code) designation_code,
+       trim(g.designation) designation_name,
+       g.cata,
+       g.grade,
+       g.sl
+  from designations g;
+
+create or replace view v_df_branch_depo as
+select b.id branch_depo_id,
+       trim(b.code) branch_code,
+       trim(b.name) branch_name,
+       nvl(b.is_depo, 0) is_depo,
+       case when nvl(b.is_depo, 0) = 1 then 'Depo' else 'Branch' end branch_type,
+       case
+           when trim(b.code) is not null and trim(b.name) is not null
+           then trim(b.code) || ' - ' || trim(b.name)
+           else coalesce(trim(b.name), trim(b.code), 'Branch ' || b.id)
+       end display_label
+  from branch_depo b;
+
 create or replace view v_df_employee as
-select employee_id, employee_code, employee_name, email, mobile,
-       department_id, unit_id, company_id, location_id,
-       designation_id, job_id, status, active_yn
+select e.employee_id,
+       e.employee_code,
+       e.employee_name,
+       e.email,
+       e.mobile,
+       e.department_id,
+       trim(dep.dept_name) department_name,
+       e.unit_id,
+       trim(br.code) unit_code,
+       trim(br.name) unit_name,
+       e.company_id,
+       trim(co.code) company_code,
+       trim(co.name) company_name,
+       e.location_id,
+       trim(loc.code) location_code,
+       trim(loc.name) location_name,
+       e.designation_id,
+       trim(des.code) designation_code,
+       trim(des.designation) designation_name,
+       e.job_id,
+       e.status,
+       e.active_yn
   from (
         select e.id employee_id,
                upper(e.emp_id) employee_code,
@@ -16,8 +89,13 @@ select employee_id, employee_code, employee_name, email, mobile,
                             e.upd_date desc nulls last, e.id desc) rn
           from employees e
          where e.emp_id is not null
-       )
- where rn = 1;
+       ) e
+  left join company co on co.id = e.company_id
+  left join departments dep on dep.id = e.department_id
+  left join branch_depo br on br.id = e.unit_id
+  left join branch_depo loc on loc.id = e.location_id
+  left join designations des on des.id = e.designation_id
+ where e.rn = 1;
 
 create or replace view v_df_role_assignment_admin as
 select ra.assignment_id,
@@ -25,24 +103,43 @@ select ra.assignment_id,
        r.role_code,
        r.role_name,
        upper(ra.emp_id) emp_id,
-       e.employee_name,
-       e.email,
+       emp.employee_name,
+       emp.designation_name,
+       emp.email,
+       nvl(emp.active_yn, 'N') emp_active_yn,
        ra.company_id,
-       ra.company_code,
+       coalesce(ra.company_code, trim(co.code)) company_code,
+       trim(co.name) company_name,
        ra.unit_id,
-       ra.unit_code,
+       coalesce(ra.unit_code, trim(br.code)) unit_code,
+       trim(br.name) unit_name,
        ra.location_id,
-       ra.location_code,
+       coalesce(ra.location_code, trim(loc.code)) location_code,
+       trim(loc.name) location_name,
        ra.department_id,
-       ra.department_code,
+       coalesce(ra.department_code, trim(dep.dept_name)) department_code,
+       trim(dep.dept_name) department_name,
        (case when ra.company_id is not null then 1 else 0 end +
         case when ra.unit_id is not null then 1 else 0 end +
         case when ra.location_id is not null then 1 else 0 end +
         case when ra.department_id is not null then 1 else 0 end) scope_specificity,
-       'C:' || nvl(to_char(ra.company_id), '*') ||
-       ' / U:' || nvl(to_char(ra.unit_id), '*') ||
-       ' / L:' || nvl(to_char(ra.location_id), '*') ||
-       ' / D:' || nvl(to_char(ra.department_id), '*') scope_summary,
+       case
+           when ra.company_id is null
+            and ra.unit_id is null
+            and ra.location_id is null
+            and ra.department_id is null
+           then 'Global (All Scopes)'
+           else ltrim(
+               case when ra.company_id is not null
+                    then ' / Co:' || coalesce(trim(co.code), ra.company_code, trim(co.name), to_char(ra.company_id)) end ||
+               case when ra.unit_id is not null
+                    then ' / Br:' || coalesce(trim(br.name), trim(br.code), ra.unit_code, to_char(ra.unit_id)) end ||
+               case when ra.location_id is not null
+                    then ' / Loc:' || coalesce(trim(loc.name), trim(loc.code), ra.location_code, to_char(ra.location_id)) end ||
+               case when ra.department_id is not null
+                    then ' / Dept:' || coalesce(trim(dep.dept_name), ra.department_code, to_char(ra.department_id)) end,
+               ' /')
+       end scope_summary,
        ra.priority_no,
        ra.effective_from,
        ra.effective_to,
@@ -57,7 +154,23 @@ select ra.assignment_id,
        ra.created_at
   from df_role_assignment ra
   join df_role r on r.role_id = ra.role_id
-  left join v_df_employee e on e.employee_code = upper(ra.emp_id);
+  left join company co on co.id = ra.company_id
+  left join branch_depo br on br.id = ra.unit_id
+  left join branch_depo loc on loc.id = ra.location_id
+  left join departments dep on dep.id = ra.department_id
+  outer apply (
+      select trim(e.f_name || ' ' || e.l_name) employee_name,
+             trim(des.designation) designation_name,
+             e.email,
+             case when nvl(e.status, 0) = 1 then 'Y' else 'N' end active_yn
+        from employees e
+        left join designations des on des.id = e.desig_id
+       where upper(e.emp_id) = upper(ra.emp_id)
+       order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                e.upd_date desc nulls last,
+                e.id desc
+       fetch first 1 row only
+  ) emp;
 
 create or replace package pkg_df_security authid definer as
     function current_emp_id return varchar2;
@@ -153,50 +266,81 @@ select t.task_id, t.document_id, t.route_id, d.document_no, d.subject,
        dt.type_name, r.step_name, r.action_required, d.priority_code,
        d.current_status, t.assigned_at, t.due_at,
        d.creator_emp_id, ce.employee_name creator_name,
+       ce.designation_name creator_designation,
+       coalesce(trim(dep.dept_name), d.department_code) department_name,
+       coalesce(trim(loc.name), d.location_code) location_name,
        round((cast(systimestamp as date) - cast(t.assigned_at as date)) * 24, 2) elapsed_hours
   from df_task t
   join df_document d on d.document_id = t.document_id
   join df_document_type dt on dt.type_id = d.type_id
   join df_document_route r on r.route_id = t.route_id
   left join v_df_employee ce on ce.employee_code = upper(d.creator_emp_id)
+  left join departments dep on dep.id = d.department_id
+  left join branch_depo loc on loc.id = d.location_id
  where t.task_type = 'WORKFLOW' and t.status = 'PENDING'
    and upper(t.assigned_to_emp_id) = pkg_df_security.current_emp_id;
 
 create or replace view v_df_review_inbox as
 select t.task_id, t.document_id, t.parent_task_id, d.document_no, d.subject,
        dt.type_name, t.assigned_by_emp_id requested_by_emp_id,
+       re.employee_name requested_by_name,
+       re.designation_name requested_by_designation,
        t.instruction, t.assigned_at, t.due_at
   from df_task t
   join df_document d on d.document_id = t.document_id
   join df_document_type dt on dt.type_id = d.type_id
+  left join v_df_employee re on re.employee_code = upper(t.assigned_by_emp_id)
  where t.task_type = 'REVIEW' and t.status = 'PENDING'
    and upper(t.assigned_to_emp_id) = pkg_df_security.current_emp_id;
 
 create or replace view v_df_my_submitted as
 select d.document_id, d.document_no, d.subject, dt.type_name,
-       d.current_status, d.current_assignee_emp_id, d.total_amount,
-       d.currency_code, d.document_date, d.submitted_at, d.approved_at
-  from df_document d join df_document_type dt on dt.type_id = d.type_id
+       d.current_status, d.current_assignee_emp_id,
+       ae.employee_name current_assignee_name,
+       d.total_amount, d.currency_code, d.document_date, d.submitted_at, d.approved_at
+  from df_document d
+  join df_document_type dt on dt.type_id = d.type_id
+  left join v_df_employee ae on ae.employee_code = upper(d.current_assignee_emp_id)
  where upper(d.creator_emp_id) = pkg_df_security.current_emp_id;
 
 create or replace view v_df_document_tracking as
 select d.document_id, d.document_no, d.subject, dt.type_name,
-       d.current_status, d.current_assignee_emp_id, r.step_name current_step_name,
+       d.current_status, d.current_assignee_emp_id,
+       ae.employee_name current_assignee_name,
+       ae.designation_name current_assignee_designation,
+       r.step_name current_step_name,
        t.assigned_at pending_since,
        round((cast(systimestamp as date) - cast(t.assigned_at as date)) * 24, 2) elapsed_hours,
-       d.creator_emp_id, d.department_id, d.department_code,
-       d.company_id, d.company_code, d.unit_id, d.unit_code,
-       d.location_id, d.location_code, d.total_amount, d.currency_code
+       d.creator_emp_id,
+       ce.employee_name creator_name,
+       d.department_id, coalesce(d.department_code, trim(dep.dept_name)) department_code,
+       trim(dep.dept_name) department_name,
+       d.company_id, coalesce(d.company_code, trim(co.code)) company_code,
+       trim(co.name) company_name,
+       d.unit_id, coalesce(d.unit_code, trim(br.code)) unit_code,
+       trim(br.name) unit_name,
+       d.location_id, coalesce(d.location_code, trim(loc.code)) location_code,
+       trim(loc.name) location_name,
+       d.total_amount, d.currency_code
   from df_document d
   join df_document_type dt on dt.type_id = d.type_id
   left join df_document_route r on r.route_id = d.current_route_id
   left join df_task t on t.route_id = d.current_route_id
-       and t.task_type = 'WORKFLOW' and t.status in ('PENDING','WAITING_REVIEW');
+       and t.task_type = 'WORKFLOW' and t.status in ('PENDING','WAITING_REVIEW')
+  left join v_df_employee ce on ce.employee_code = upper(d.creator_emp_id)
+  left join v_df_employee ae on ae.employee_code = upper(d.current_assignee_emp_id)
+  left join company co on co.id = d.company_id
+  left join departments dep on dep.id = d.department_id
+  left join branch_depo br on br.id = d.unit_id
+  left join branch_depo loc on loc.id = d.location_id;
 
 create or replace view v_df_document_timeline as
 select h.action_id, h.document_id, h.action_at, h.action_type,
        h.action_by_emp_id, by_emp.employee_name action_by_name,
-       h.action_to_emp_id, to_emp.employee_name action_to_name, h.comments,
+       by_emp.designation_name action_by_designation,
+       h.action_to_emp_id, to_emp.employee_name action_to_name,
+       to_emp.designation_name action_to_designation,
+       h.comments,
        h.from_status, h.to_status, r.step_no, r.step_name
   from df_action_history h
   left join df_document_route r on r.route_id = h.route_id
@@ -206,6 +350,7 @@ select h.action_id, h.document_id, h.action_at, h.action_type,
 create or replace view v_df_route_status as
 select r.route_id, r.document_id, r.route_version_no, r.step_no, r.step_name, r.step_type,
        r.action_required, r.assigned_emp_id, e.employee_name assigned_employee_name,
+       e.designation_name assigned_designation,
        ro.role_code, ro.role_name,
        r.delegated_from_emp_id, r.status, r.is_final_yn,
        r.started_at, r.completed_at
@@ -218,6 +363,7 @@ select r.route_id, r.document_id, r.route_version_no, r.step_no, r.step_name, r.
 create or replace view v_df_route_history as
 select r.route_id, r.document_id, r.route_version_no, r.step_no, r.step_name, r.step_type,
        r.action_required, r.assigned_emp_id, e.employee_name assigned_employee_name,
+       e.designation_name assigned_designation,
        ro.role_code, ro.role_name,
        r.delegated_from_emp_id, r.status, r.is_final_yn,
        case when r.route_version_no = d.version_no then 'Y' else 'N' end is_current_version_yn,
@@ -229,12 +375,17 @@ select r.route_id, r.document_id, r.route_version_no, r.step_no, r.step_name, r.
 
 create or replace view v_df_received_documents as
 select x.distribution_id, x.document_id, d.document_no, d.subject,
-       dt.type_name, x.recipient_type, x.recipient_dept_id, x.recipient_dept_code,
-       x.sent_by_emp_id, x.sent_at, x.delivery_status,
+       dt.type_name, x.recipient_type, x.recipient_dept_id,
+       coalesce(x.recipient_dept_code, trim(dep.dept_name)) recipient_dept_code,
+       trim(dep.dept_name) recipient_dept_name,
+       x.sent_by_emp_id, se.employee_name sent_by_name,
+       x.sent_at, x.delivery_status,
        x.viewed_at, x.acknowledged_at, x.message
   from df_distribution x
   join df_document d on d.document_id = x.document_id
   join df_document_type dt on dt.type_id = d.type_id
+  left join departments dep on dep.id = x.recipient_dept_id
+  left join v_df_employee se on se.employee_code = upper(x.sent_by_emp_id)
  where (x.recipient_type = 'EMPLOYEE'
         and upper(x.recipient_emp_id) = pkg_df_security.current_emp_id)
     or (x.recipient_type = 'DEPARTMENT'
