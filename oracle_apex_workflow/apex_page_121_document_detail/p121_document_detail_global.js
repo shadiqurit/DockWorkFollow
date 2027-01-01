@@ -498,37 +498,52 @@ var DFDocumentDetailPage = (function () {
     var box = $(listId);
     if (!inp || !hid || !box) return;
 
+    function runSearch(term) {
+      callAjax(S.cfg.callbacks.searchEmployees, { x01: term })
+        .then(function (res) {
+          var emps = res.items || res.employees || [];
+          if (!emps.length) {
+            box.innerHTML = '<div class="dd-ac-item dd-help">No active employees matched.</div>';
+            box.style.display = "block";
+            return;
+          }
+          box.innerHTML = emps.map(function (e) {
+            var eid = e.id !== undefined ? e.id : e.employee_id;
+            var ename = e.name || e.employee_name || "";
+            var ecode = e.code || e.employee_code || "";
+            var elbl = e.label || (ename + (ecode ? " (" + ecode + ")" : ""));
+            return '<div class="dd-ac-item" data-id="' + esc(eid) + '" data-lbl="' + esc(elbl) + '">' +
+              "<strong>" + esc(ename) + "</strong>" + (ecode ? " (" + esc(ecode) + ")" : "") +
+              (e.designation_name ? '<div class="dd-help">' + esc(e.designation_name) + (e.department_name ? " &middot; " + esc(e.department_name) : "") + "</div>" : "") +
+            "</div>";
+          }).join("");
+          box.style.display = "block";
+          box.querySelectorAll(".dd-ac-item[data-id]").forEach(function (it) {
+            it.addEventListener("click", function () {
+              hid.value = this.getAttribute("data-id");
+              inp.value = this.getAttribute("data-lbl");
+              box.style.display = "none";
+            });
+          });
+        })
+        .catch(function () { box.style.display = "none"; });
+    }
+
+    inp.addEventListener("focus", function () {
+      if (!hid.value) runSearch((this.value || "").trim());
+    });
+
     inp.addEventListener("input", function () {
       hid.value = "";
       var term = (this.value || "").trim();
-      if (term.length < 2) { box.style.display = "none"; return; }
       if (S.acTimer) clearTimeout(S.acTimer);
-      S.acTimer = setTimeout(function () {
-        callAjax(S.cfg.callbacks.searchEmployees, { x01: term })
-          .then(function (res) {
-            var emps = res.employees || [];
-            if (!emps.length) {
-              box.innerHTML = '<div class="dd-ac-item dd-help">No active employees matched.</div>';
-              box.style.display = "block";
-              return;
-            }
-            box.innerHTML = emps.map(function (e) {
-              return '<div class="dd-ac-item" data-id="' + esc(e.employee_id) + '" data-lbl="' + esc(e.employee_name + " (" + e.employee_code + ")") + '">' +
-                "<strong>" + esc(e.employee_name) + "</strong> (" + esc(e.employee_code) + ")" +
-                (e.designation_name ? '<div class="dd-help">' + esc(e.designation_name) + (e.department_name ? " · " + esc(e.department_name) : "") + "</div>" : "") +
-              "</div>";
-            }).join("");
-            box.style.display = "block";
-            box.querySelectorAll(".dd-ac-item[data-id]").forEach(function (it) {
-              it.addEventListener("click", function () {
-                hid.value = this.getAttribute("data-id");
-                inp.value = this.getAttribute("data-lbl");
-                box.style.display = "none";
-              });
-            });
-          })
-          .catch(function () { box.style.display = "none"; });
-      }, 250);
+      S.acTimer = setTimeout(function () { runSearch(term); }, 220);
+    });
+
+    document.addEventListener("click", function (ev) {
+      if (!inp.contains(ev.target) && !box.contains(ev.target)) {
+        box.style.display = "none";
+      }
     });
   }
 

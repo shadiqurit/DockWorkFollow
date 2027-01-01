@@ -1233,6 +1233,11 @@ create or replace package body pkg_df_document_create_api as
         if not l_obj.has('creator_emp_id') or l_obj.get('creator_emp_id').is_null then
             l_obj.put('creator_emp_id', l_emp_id);
         end if;
+        if (not l_obj.has('item_id') or l_obj.get('item_id').is_null)
+           and l_obj.has('primary_item_id')
+           and not l_obj.get('primary_item_id').is_null then
+            l_obj.put('item_id', json_num(l_obj, 'primary_item_id'));
+        end if;
         pkg_df_step_preview_api.simulate_route_json(l_obj.to_clob);
     end preview_route_json;
 

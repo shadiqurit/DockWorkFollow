@@ -596,6 +596,7 @@ var DFDocumentCreatePage = (function () {
       unit_id: $("dc-unit").value ? Number($("dc-unit").value) : null,
       location_id: $("dc-loc").value ? Number($("dc-loc").value) : null,
       department_id: $("dc-dept").value ? Number($("dc-dept").value) : null,
+      item_id: isPurchase() && $("dc-primary-item").value ? Number($("dc-primary-item").value) : null,
       primary_item_id: isPurchase() && $("dc-primary-item").value ? Number($("dc-primary-item").value) : null,
       total_amount: isPurchase() ? num($("dc-amount").value) : 0
     };
