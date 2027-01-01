@@ -30,6 +30,7 @@ select s.step_id,
        s.step_type,
        s.actor_type,
        s.actor_id,
+       s.actor_emp_id,
        s.action_required,
        s.mandatory_yn,
        s.can_review_yn,
@@ -43,6 +44,19 @@ select s.step_id,
        (select count(*)
           from df_workflow_condition c
          where c.step_id = s.step_id) total_condition_count,
+       (select count(*)
+          from df_document_route dr
+         where dr.source_type = 'WORKFLOW_STEP'
+           and dr.source_id = s.step_id) route_usage_count,
+       case
+           when exists (
+               select 1
+                 from df_document_route dr
+                where dr.source_type = 'WORKFLOW_STEP'
+                  and dr.source_id = s.step_id
+           ) then 'N'
+           else 'Y'
+       end can_delete_yn,
        s.created_by,
        s.created_at
   from df_workflow_step s
@@ -65,6 +79,11 @@ create or replace package pkg_df_step_preview_api authid definer as
     procedure save_workflow_steps_json(
         p_payload     in  clob,
         p_workflow_id out number
+    );
+
+    procedure delete_workflow_step(
+        p_step_id in number,
+        p_emp_id  in number default null
     );
 
     -- Page 113 (Route Preview and Live Simulator)
@@ -133,22 +152,31 @@ create or replace package body pkg_df_step_preview_api as
 
     function fmt_actor_label(p_actor_type in varchar2, p_actor_id in varchar2) return varchar2 is
         l_label varchar2(300);
+        l_raw   varchar2(60) := trim(p_actor_id);
     begin
         case upper(nvl(p_actor_type, ''))
             when 'EMPLOYEE' then
                 begin
-                    select lbl into l_label
-                      from (
-                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
-                              from employees e
-                             where upper(e.emp_id) = upper(p_actor_id)
-                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                                      e.upd_date desc nulls last, e.id desc
-                           )
-                     where rownum = 1;
+                    if regexp_like(l_raw, '^\d+$') then
+                        select trim(e.f_name || ' ' || e.l_name) ||
+                               case when e.emp_id is not null then ' (' || upper(e.emp_id) || ')' end
+                          into l_label
+                          from employees e
+                         where e.id = to_number(l_raw);
+                    else
+                        select lbl into l_label
+                          from (
+                                select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                                  from employees e
+                                 where upper(e.emp_id) = upper(l_raw)
+                                 order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                          e.upd_date desc nulls last, e.id desc
+                               )
+                         where rownum = 1;
+                    end if;
                 exception
                     when no_data_found then
-                        l_label := nvl(p_actor_id, 'Unassigned Employee');
+                        l_label := nvl(l_raw, 'Unassigned Employee');
                 end;
             when 'ROLE' then
                 begin
@@ -190,7 +218,8 @@ create or replace package body pkg_df_step_preview_api as
         apex_json.open_array('items');
         if l_term is null then
             for r in (
-                select upper(e.emp_id) employee_code,
+                select e.id employee_id,
+                       upper(e.emp_id) employee_code,
                        trim(e.f_name || ' ' || e.l_name) employee_name,
                        trim(des.designation) designation_name,
                        trim(dep.dept_name) department_name,
@@ -200,15 +229,15 @@ create or replace package body pkg_df_step_preview_api as
                   left join designations des on des.id = e.desig_id
                   left join departments dep on dep.id = e.dept_id
                  where nvl(e.status, 0) = 1
-                   and e.emp_id is not null
                    and rownum <= 25
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',             r.employee_code);
+                apex_json.write('id',               r.employee_id);
+                apex_json.write('code',             nvl(r.employee_code, to_char(r.employee_id)));
                 apex_json.write('name',             r.employee_name);
                 apex_json.write('designation_name', r.designation_name);
                 apex_json.write('department_name',  r.department_name);
-                apex_json.write('label',            r.employee_name || ' (' || r.employee_code || ')' ||
+                apex_json.write('label',            r.employee_name || ' (' || nvl(r.employee_code, to_char(r.employee_id)) || ')' ||
                                                     case when r.designation_name is not null
                                                          then ' - ' || r.designation_name end);
                 apex_json.write('email',            r.email);
@@ -220,7 +249,8 @@ create or replace package body pkg_df_step_preview_api as
             end loop;
         else
             for r in (
-                select upper(e.emp_id) employee_code,
+                select e.id employee_id,
+                       upper(e.emp_id) employee_code,
                        trim(e.f_name || ' ' || e.l_name) employee_name,
                        trim(des.designation) designation_name,
                        trim(dep.dept_name) department_name,
@@ -230,24 +260,25 @@ create or replace package body pkg_df_step_preview_api as
                   left join designations des on des.id = e.desig_id
                   left join departments dep on dep.id = e.dept_id
                  where nvl(e.status, 0) = 1
-                   and e.emp_id is not null
-                   and (upper(e.emp_id) like '%' || l_term || '%'
+                   and (to_char(e.id) = l_term
+                        or upper(e.emp_id) like '%' || l_term || '%'
                         or upper(e.f_name || ' ' || e.l_name) like '%' || l_term || '%'
                         or upper(nvl(des.designation, '')) like '%' || l_term || '%'
                         or upper(nvl(dep.dept_name, '')) like '%' || l_term || '%'
                         or upper(nvl(e.email, '')) like '%' || l_term || '%')
-                 order by case when upper(e.emp_id) = l_term then 0
+                 order by case when upper(e.emp_id) = l_term or to_char(e.id) = l_term then 0
                                when upper(e.emp_id) like l_term || '%' then 1
                                else 2 end,
-                          e.f_name, e.l_name
+                          e.f_name, e.l_name, e.id
                  fetch first 25 rows only
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',             r.employee_code);
+                apex_json.write('id',               r.employee_id);
+                apex_json.write('code',             nvl(r.employee_code, to_char(r.employee_id)));
                 apex_json.write('name',             r.employee_name);
                 apex_json.write('designation_name', r.designation_name);
                 apex_json.write('department_name',  r.department_name);
-                apex_json.write('label',            r.employee_name || ' (' || r.employee_code || ')' ||
+                apex_json.write('label',            r.employee_name || ' (' || nvl(r.employee_code, to_char(r.employee_id)) || ')' ||
                                                     case when r.designation_name is not null
                                                          then ' - ' || r.designation_name end);
                 apex_json.write('email',            r.email);
@@ -267,6 +298,8 @@ create or replace package body pkg_df_step_preview_api as
     procedure write_workflow_steps_payload(p_workflow_id in number) is
         l_wf v_df_workflow_admin%rowtype;
     begin
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
+
         if p_workflow_id is null then
             apex_json.write('workflow', cast(null as varchar2));
             apex_json.open_array('steps');
@@ -315,49 +348,62 @@ create or replace package body pkg_df_step_preview_api as
         -- Steps with nested conditions
         apex_json.open_array('steps');
         for s in (
-            select step_id, step_no, step_name, step_type, actor_type, actor_id,
+            select step_id, step_no, step_name, step_type, actor_type, actor_id, actor_emp_id,
                    action_required, mandatory_yn, can_review_yn, can_return_yn,
-                   can_reject_yn, active_yn
-              from df_workflow_step
+                   can_reject_yn, active_yn,
+                   (select count(*)
+                      from df_document_route dr
+                     where dr.source_type = 'WORKFLOW_STEP'
+                       and dr.source_id = ws.step_id) tx_usage_count
+              from df_workflow_step ws
              where workflow_id = p_workflow_id
              order by step_no, step_id
         ) loop
-            apex_json.open_object;
-            apex_json.write('step_id',         s.step_id);
-            apex_json.write('step_no',         s.step_no);
-            apex_json.write('step_name',       s.step_name);
-            apex_json.write('step_type',       s.step_type);
-            apex_json.write('actor_type',      s.actor_type);
-            apex_json.write('actor_id',        s.actor_id);
-            apex_json.write('actor_label',     fmt_actor_label(s.actor_type, s.actor_id));
-            apex_json.write('action_required', s.action_required);
-            apex_json.write('mandatory_yn',    s.mandatory_yn);
-            apex_json.write('can_review_yn',   s.can_review_yn);
-            apex_json.write('can_return_yn',   s.can_return_yn);
-            apex_json.write('can_reject_yn',   s.can_reject_yn);
-            apex_json.write('active_yn',       s.active_yn);
-
-            apex_json.open_array('conditions');
-            for c in (
-                select condition_id, condition_no, field_name, operator_code,
-                       value1, value2, active_yn
-                  from df_workflow_condition
-                 where step_id = s.step_id
-                 order by condition_no, condition_id
-            ) loop
+            declare
+                l_eff_actor varchar2(60) := case when s.actor_type = 'EMPLOYEE'
+                    then coalesce(to_char(s.actor_emp_id), s.actor_id)
+                    else s.actor_id end;
+            begin
                 apex_json.open_object;
-                apex_json.write('condition_id',  c.condition_id);
-                apex_json.write('condition_no',  c.condition_no);
-                apex_json.write('field_name',    c.field_name);
-                apex_json.write('operator_code', c.operator_code);
-                apex_json.write('value1',        c.value1);
-                apex_json.write('value2',        c.value2);
-                apex_json.write('active_yn',     c.active_yn);
-                apex_json.close_object;
-            end loop;
-            apex_json.close_array;
+                apex_json.write('step_id',         s.step_id);
+                apex_json.write('step_no',         s.step_no);
+                apex_json.write('step_name',       s.step_name);
+                apex_json.write('step_type',       s.step_type);
+                apex_json.write('actor_type',      s.actor_type);
+                apex_json.write('actor_id',        l_eff_actor);
+                apex_json.write('actor_emp_id',    s.actor_emp_id);
+                apex_json.write('actor_label',     fmt_actor_label(s.actor_type, l_eff_actor));
+                apex_json.write('action_required', s.action_required);
+                apex_json.write('mandatory_yn',    s.mandatory_yn);
+                apex_json.write('can_review_yn',   s.can_review_yn);
+                apex_json.write('can_return_yn',   s.can_return_yn);
+                apex_json.write('can_reject_yn',   s.can_reject_yn);
+                apex_json.write('active_yn',       s.active_yn);
+                apex_json.write('tx_usage_count',  s.tx_usage_count);
+                apex_json.write('can_delete_yn',   case when s.tx_usage_count = 0 then 'Y' else 'N' end);
 
-            apex_json.close_object;
+                apex_json.open_array('conditions');
+                for c in (
+                    select condition_id, condition_no, field_name, operator_code,
+                           value1, value2, active_yn
+                      from df_workflow_condition
+                     where step_id = s.step_id
+                     order by condition_no, condition_id
+                ) loop
+                    apex_json.open_object;
+                    apex_json.write('condition_id',  c.condition_id);
+                    apex_json.write('condition_no',  c.condition_no);
+                    apex_json.write('field_name',    c.field_name);
+                    apex_json.write('operator_code', c.operator_code);
+                    apex_json.write('value1',        c.value1);
+                    apex_json.write('value2',        c.value2);
+                    apex_json.write('active_yn',     c.active_yn);
+                    apex_json.close_object;
+                end loop;
+                apex_json.close_array;
+
+                apex_json.close_object;
+            end;
         end loop;
         apex_json.close_array;
 
@@ -521,6 +567,7 @@ create or replace package body pkg_df_step_preview_api as
         l_step_type    varchar2(20);
         l_actor_type   varchar2(30);
         l_actor_id     varchar2(60);
+        l_actor_emp_id number;
         l_action_req   varchar2(20);
         l_mandatory    varchar2(1);
         l_can_rev      varchar2(1);
@@ -528,6 +575,7 @@ create or replace package body pkg_df_step_preview_api as
         l_can_rej      varchar2(1);
         l_active_yn    varchar2(1);
 
+        l_cond_id      number;
         l_cond_no      number;
         l_field_name   varchar2(30);
         l_op_code      varchar2(10);
@@ -536,11 +584,13 @@ create or replace package body pkg_df_step_preview_api as
         l_cond_active  varchar2(1);
         l_num_check    number;
         l_valid_cnt    number;
+        l_tx_cnt       number;
         l_collision    varchar2(400);
 
         type t_num_set is table of boolean index by pls_integer;
         l_seen_nos     t_num_set;
         l_kept_ids     t_num_set;
+        l_kept_cids    t_num_set;
         l_kept_count   pls_integer := 0;
     begin
         savepoint sp_save_wf_steps;
@@ -607,26 +657,49 @@ create or replace package body pkg_df_step_preview_api as
                     raise_application_error(-20318, 'Step ' || l_step_no || ': Action Required must be FORWARD, RECOMMEND, or APPROVE.');
                 end if;
 
+                l_actor_emp_id := null;
                 if l_actor_type in ('EMPLOYEE', 'ROLE') then
-                    if l_actor_id is null then
-                        raise_application_error(-20319, 'Step ' || l_step_no || ': ' || l_actor_type || ' requires selecting an Actor.');
-                    end if;
                     if l_actor_type = 'ROLE' then
+                        if l_actor_id is null then
+                            raise_application_error(-20319, 'Step ' || l_step_no || ': ROLE requires selecting an Actor.');
+                        end if;
                         select count(*) into l_valid_cnt from df_role where upper(role_code) = l_actor_id;
                         if l_valid_cnt = 0 then
                             raise_application_error(-20320, 'Step ' || l_step_no || ': Role "' || l_actor_id || '" does not exist.');
                         end if;
                     else
+                        l_actor_emp_id := json_num(l_st, 'actor_emp_id', 'Step ' || l_step_no || ' Employee ID');
+                        if l_actor_emp_id is null and l_actor_id is not null then
+                            if regexp_like(l_actor_id, '^\d+$') then
+                                l_actor_emp_id := to_number(l_actor_id);
+                            else
+                                begin
+                                    select e.id into l_actor_emp_id
+                                      from employees e
+                                     where upper(e.emp_id) = upper(l_actor_id)
+                                       and nvl(e.status, 0) = 1
+                                       and rownum = 1;
+                                exception
+                                    when no_data_found then
+                                        l_actor_emp_id := null;
+                                end;
+                            end if;
+                        end if;
+                        if l_actor_emp_id is null then
+                            raise_application_error(-20319, 'Step ' || l_step_no || ': EMPLOYEE requires selecting an active Employee.');
+                        end if;
                         select count(*) into l_valid_cnt
                           from employees
-                         where upper(emp_id) = l_actor_id
+                         where id = l_actor_emp_id
                            and nvl(status, 0) = 1;
                         if l_valid_cnt = 0 then
-                            raise_application_error(-20321, 'Step ' || l_step_no || ': Employee "' || l_actor_id || '" is not active.');
+                            raise_application_error(-20321, 'Step ' || l_step_no || ': Employee ID "' || l_actor_emp_id || '" is not active.');
                         end if;
+                        l_actor_id := to_char(l_actor_emp_id);
                     end if;
                 else
                     l_actor_id := null;
+                    l_actor_emp_id := null;
                 end if;
 
                 if l_step_id is not null then
@@ -636,6 +709,7 @@ create or replace package body pkg_df_step_preview_api as
                            step_type       = l_step_type,
                            actor_type      = l_actor_type,
                            actor_id        = l_actor_id,
+                           actor_emp_id    = l_actor_emp_id,
                            action_required = l_action_req,
                            mandatory_yn    = l_mandatory,
                            can_review_yn   = l_can_rev,
@@ -652,11 +726,11 @@ create or replace package body pkg_df_step_preview_api as
 
                 if l_step_id is null then
                     insert into df_workflow_step(
-                        workflow_id, step_no, step_name, step_type, actor_type, actor_id,
+                        workflow_id, step_no, step_name, step_type, actor_type, actor_id, actor_emp_id,
                         action_required, mandatory_yn, can_review_yn, can_return_yn,
                         can_reject_yn, active_yn)
                     values (
-                        l_wf_id, l_step_no, l_step_name, l_step_type, l_actor_type, l_actor_id,
+                        l_wf_id, l_step_no, l_step_name, l_step_type, l_actor_type, l_actor_id, l_actor_emp_id,
                         l_action_req, l_mandatory, l_can_rev, l_can_ret,
                         l_can_rej, l_active_yn)
                     returning step_id into l_step_id;
@@ -665,13 +739,17 @@ create or replace package body pkg_df_step_preview_api as
                 l_kept_ids(l_step_id) := true;
                 l_kept_count := l_kept_count + 1;
 
-                -- Replace step conditions cleanly (whitelisted fields and operators only)
-                delete from df_workflow_condition where step_id = l_step_id;
+                -- Upsert step conditions cleanly (preserve existing IDs; Super Admin only for deleting saved conditions)
+                l_kept_cids.delete;
+                update df_workflow_condition
+                   set condition_no = condition_no + 10000000
+                 where step_id = l_step_id;
 
                 if l_st.has('conditions') and not l_st.get('conditions').is_null then
                     l_conds_arr := l_st.get_array('conditions');
                     for j in 0 .. l_conds_arr.get_size - 1 loop
                         l_cd          := treat(l_conds_arr.get(j) as json_object_t);
+                        l_cond_id     := json_num(l_cd, 'condition_id', 'Condition ID');
                         l_cond_no     := (j + 1) * 10;
                         l_field_name  := upper(json_str(l_cd, 'field_name'));
                         l_op_code     := upper(json_str(l_cd, 'operator_code'));
@@ -718,24 +796,76 @@ create or replace package body pkg_df_step_preview_api as
                             end;
                         end if;
 
-                        insert into df_workflow_condition(
-                            step_id, condition_no, field_name, operator_code,
-                            value1, value2, active_yn)
-                        values (
-                            l_step_id, l_cond_no, l_field_name, l_op_code,
-                            l_val1, l_val2, l_cond_active);
+                        if l_cond_id is not null then
+                            update df_workflow_condition
+                               set condition_no  = l_cond_no,
+                                   field_name    = l_field_name,
+                                   operator_code = l_op_code,
+                                   value1        = l_val1,
+                                   value2        = l_val2,
+                                   active_yn     = l_cond_active
+                             where condition_id = l_cond_id
+                               and step_id      = l_step_id;
+                            if sql%rowcount = 0 then
+                                l_cond_id := null;
+                            end if;
+                        end if;
+
+                        if l_cond_id is null then
+                            insert into df_workflow_condition(
+                                step_id, condition_no, field_name, operator_code,
+                                value1, value2, active_yn)
+                            values (
+                                l_step_id, l_cond_no, l_field_name, l_op_code,
+                                l_val1, l_val2, l_cond_active)
+                            returning condition_id into l_cond_id;
+                        end if;
+
+                        l_kept_cids(l_cond_id) := true;
                     end loop;
                 end if;
+
+                for rem_c in (
+                    select condition_id
+                      from df_workflow_condition
+                     where step_id = l_step_id
+                ) loop
+                    if not l_kept_cids.exists(rem_c.condition_id) then
+                        pkg_df_security.assert_super_admin(p_action => 'delete saved workflow step conditions');
+                        select count(*)
+                          into l_tx_cnt
+                          from df_document_route dr
+                         where dr.source_type = 'WORKFLOW_STEP'
+                           and dr.source_id = l_step_id;
+                        if l_tx_cnt > 0 then
+                            raise_application_error(-20328,
+                                'Cannot delete condition on step "' || l_step_name || '" because ' || l_tx_cnt ||
+                                ' document route transaction(s) reference this step. Uncheck On (Active) instead.');
+                        end if;
+                        delete from df_workflow_condition where condition_id = rem_c.condition_id;
+                    end if;
+                end loop;
             end loop;
         end if;
 
-        -- Delete steps removed by the user (delete child conditions first)
+        -- Delete steps removed by the user (Super Admin only, and only if no route transactions exist)
         for rem in (
-            select step_id
+            select step_id, step_name
               from df_workflow_step
              where workflow_id = l_wf_id
         ) loop
             if not l_kept_ids.exists(rem.step_id) then
+                pkg_df_security.assert_super_admin(p_action => 'delete saved workflow steps');
+                select count(*)
+                  into l_tx_cnt
+                  from df_document_route dr
+                 where dr.source_type = 'WORKFLOW_STEP'
+                   and dr.source_id = rem.step_id;
+                if l_tx_cnt > 0 then
+                    raise_application_error(-20329,
+                        'Cannot delete workflow step "' || rem.step_name || '" because ' || l_tx_cnt ||
+                        ' document route transaction(s) reference it. Uncheck Active instead.');
+                end if;
                 delete from df_workflow_condition where step_id = rem.step_id;
                 delete from df_workflow_step where step_id = rem.step_id;
             end if;
@@ -765,14 +895,66 @@ create or replace package body pkg_df_step_preview_api as
     end save_workflow_steps_json;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Single Workflow Step (Only When No Route Transactions Exist)
+    -- -------------------------------------------------------------------------
+    procedure delete_workflow_step(
+        p_step_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_step_name df_workflow_step.step_name%type;
+        l_tx_cnt    number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_del_wf_step;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete workflow steps');
+        l_started := true;
+
+        begin
+            select step_name
+              into l_step_name
+              from df_workflow_step
+             where step_id = p_step_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20333, 'Workflow step not found: ' || p_step_id);
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+         where dr.source_type = 'WORKFLOW_STEP'
+           and dr.source_id = p_step_id;
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20329,
+                'Cannot delete workflow step "' || l_step_name || '" because ' || l_tx_cnt ||
+                ' document route transaction(s) reference it. Deactivate it instead.');
+        end if;
+
+        delete from df_workflow_condition where step_id = p_step_id;
+        delete from df_workflow_step where step_id = p_step_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_del_wf_step;
+            raise;
+    end delete_workflow_step;
+
+    -- -------------------------------------------------------------------------
     -- Page 113 Bootstrap JSON (Fast Single-Pass Implementation)
     -- Avoids V_DF_EMPLOYEE window sorts and per-row PL/SQL calls so Page 113
     -- loads in milliseconds even on large HR EMPLOYEES tables.
     -- -------------------------------------------------------------------------
     function get_p113_bootstrap_json return clob is
         l_json_clob clob;
-        l_cur_emp   varchar2(30);
+        l_cur_emp   number;
 
+        l_def_id    number;
         l_def_code  varchar2(30);
         l_def_name  varchar2(200);
         l_def_com   number;
@@ -780,29 +962,27 @@ create or replace package body pkg_df_step_preview_api as
         l_def_loc   number;
         l_def_dept  number;
     begin
-        -- Resolve default creator ONCE (eliminates O(N^2) ORDER BY PL/SQL call!)
+        -- Resolve default creator ONCE using direct EMPLOYEES.ID primary key lookup
         l_cur_emp := pkg_df_security.current_emp_id;
         if l_cur_emp is not null then
             begin
-                select upper(e.emp_id), trim(e.f_name || ' ' || e.l_name),
+                select e.id, upper(e.emp_id), trim(e.f_name || ' ' || e.l_name),
                        e.com_id, e.branch_id, e.loc_id, e.dept_id
-                  into l_def_code, l_def_name, l_def_com, l_def_unit, l_def_loc, l_def_dept
+                  into l_def_id, l_def_code, l_def_name, l_def_com, l_def_unit, l_def_loc, l_def_dept
                   from employees e
-                 where upper(e.emp_id) = l_cur_emp
-                   and nvl(e.status, 0) = 1
-                   and rownum = 1;
+                 where e.id = l_cur_emp
+                   and nvl(e.status, 0) = 1;
             exception
-                when no_data_found then l_def_code := null;
+                when no_data_found then l_def_id := null;
             end;
         end if;
-        if l_def_code is null then
+        if l_def_id is null then
             begin
-                select upper(e.emp_id), trim(e.f_name || ' ' || e.l_name),
+                select e.id, upper(e.emp_id), trim(e.f_name || ' ' || e.l_name),
                        e.com_id, e.branch_id, e.loc_id, e.dept_id
-                  into l_def_code, l_def_name, l_def_com, l_def_unit, l_def_loc, l_def_dept
+                  into l_def_id, l_def_code, l_def_name, l_def_com, l_def_unit, l_def_loc, l_def_dept
                   from employees e
                  where nvl(e.status, 0) = 1
-                   and e.emp_id is not null
                    and rownum = 1;
             exception
                 when no_data_found then null;
@@ -912,27 +1092,30 @@ create or replace package body pkg_df_step_preview_api as
         end loop;
         apex_json.close_array;
 
-        -- Saved Draft / Returned documents (no full V_DF_EMPLOYEE join)
+        -- Saved Draft / Returned documents
         apex_json.open_array('drafts');
         for doc in (
             select d.document_id, d.document_no, d.subject, d.current_status,
                    dt.type_name, dt.is_purchase_yn, d.creator_emp_id,
+                   upper(ce.emp_id) creator_emp_code,
                    d.total_amount, d.currency_code
               from df_document d
               join df_document_type dt on dt.type_id = d.type_id
+              left join employees ce on ce.id = d.creator_emp_id
              where d.current_status in ('DRAFT', 'RETURNED')
              order by d.document_id desc
              fetch first 50 rows only
         ) loop
             apex_json.open_object;
-            apex_json.write('document_id',    doc.document_id);
-            apex_json.write('document_no',    doc.document_no);
-            apex_json.write('subject',        doc.subject);
-            apex_json.write('status',         doc.current_status);
-            apex_json.write('type_name',      doc.type_name);
-            apex_json.write('is_purchase_yn', doc.is_purchase_yn);
-            apex_json.write('creator_emp_id', doc.creator_emp_id);
-            apex_json.write('total_amount',   doc.total_amount);
+            apex_json.write('document_id',      doc.document_id);
+            apex_json.write('document_no',      doc.document_no);
+            apex_json.write('subject',          doc.subject);
+            apex_json.write('status',           doc.current_status);
+            apex_json.write('type_name',        doc.type_name);
+            apex_json.write('is_purchase_yn',   doc.is_purchase_yn);
+            apex_json.write('creator_emp_id',   doc.creator_emp_id);
+            apex_json.write('creator_emp_code', doc.creator_emp_code);
+            apex_json.write('total_amount',     doc.total_amount);
             apex_json.write('label', '#' || doc.document_id || ' - ' || doc.subject ||
                 ' [' || doc.type_name || ' / ' || doc.current_status || ']');
             apex_json.close_object;
@@ -940,9 +1123,10 @@ create or replace package body pkg_df_step_preview_api as
         apex_json.close_array;
 
         apex_json.open_object('default_creator');
-        if l_def_code is not null then
-            apex_json.write('code',          l_def_code);
-            apex_json.write('label',         l_def_name || ' (' || l_def_code || ')');
+        if l_def_id is not null then
+            apex_json.write('id',            l_def_id);
+            apex_json.write('code',          nvl(l_def_code, to_char(l_def_id)));
+            apex_json.write('label',         l_def_name || ' (' || nvl(l_def_code, to_char(l_def_id)) || ')');
             apex_json.write('company_id',    l_def_com);
             apex_json.write('unit_id',       l_def_unit);
             apex_json.write('location_id',   l_def_loc);
@@ -965,7 +1149,8 @@ create or replace package body pkg_df_step_preview_api as
         l_mode          varchar2(20);
         l_doc_id        number;
         l_type_id       number;
-        l_creator_emp   varchar2(30);
+        l_creator_raw   varchar2(60);
+        l_creator_emp   number;
         l_company_id    number;
         l_unit_id       number;
         l_location_id   number;
@@ -985,23 +1170,25 @@ create or replace package body pkg_df_step_preview_api as
         l_rule_rec      v_df_approval_rule_admin%rowtype;
 
         type t_sim_step is record (
-            step_no           number,
-            source_type       varchar2(20),
-            step_name         varchar2(150),
-            step_type         varchar2(20),
-            action_required   varchar2(20),
-            actor_type        varchar2(30),
-            actor_id          varchar2(60),
-            approval_limit    number,
-            condition_summary varchar2(1000),
-            eval_status       varchar2(20), -- INCLUDED, SKIPPED, ERROR
-            eval_reason       varchar2(1000),
-            resolved_emp_id   varchar2(30),
-            resolved_emp_name varchar2(200),
-            resolved_role     varchar2(120),
-            delegated_from    varchar2(30),
-            delegated_name    varchar2(200),
-            is_final_yn       varchar2(1)
+            step_no             number,
+            source_type         varchar2(20),
+            step_name           varchar2(150),
+            step_type           varchar2(20),
+            action_required     varchar2(20),
+            actor_type          varchar2(30),
+            actor_id            varchar2(60),
+            approval_limit      number,
+            condition_summary   varchar2(1000),
+            eval_status         varchar2(20), -- INCLUDED, SKIPPED, ERROR
+            eval_reason         varchar2(1000),
+            resolved_emp_id     number,
+            resolved_emp_code   varchar2(30),
+            resolved_emp_name   varchar2(200),
+            resolved_role       varchar2(120),
+            delegated_from      number,
+            delegated_from_code varchar2(30),
+            delegated_name      varchar2(200),
+            is_final_yn         varchar2(1)
         );
         type t_sim_tab is table of t_sim_step index by pls_integer;
         l_steps         t_sim_tab;
@@ -1011,37 +1198,41 @@ create or replace package body pkg_df_step_preview_api as
         l_err_cnt       pls_integer := 0;
         l_last_inc_idx  pls_integer := 0;
 
-        type t_emp_seen is table of boolean index by varchar2(30);
+        type t_emp_seen is table of boolean index by pls_integer;
         l_seen_emps     t_emp_seen;
 
         l_cond_ok       varchar2(1);
         l_cond_text     varchar2(1000);
-        l_emp_id        varchar2(30);
+        l_emp_id        number;
+        l_emp_code      varchar2(30);
         l_role_id       number;
-        l_del_from      varchar2(30);
+        l_del_from      number;
+        l_del_code      varchar2(30);
         l_emp_name      varchar2(200);
         l_del_name      varchar2(200);
         l_role_name     varchar2(120);
-        l_doc_creator   varchar2(30);
+        l_doc_creator   number;
+        l_doc_creator_cd varchar2(30);
+        l_doc_creator_nm varchar2(200);
         l_doc_amount    number;
 
-        procedure lookup_emp_name(p_code in varchar2, p_name out varchar2) is
+        procedure lookup_emp_info(p_id in number, p_code out varchar2, p_name out varchar2) is
         begin
-            if p_code is null then
+            if p_id is null then
+                p_code := null;
                 p_name := null;
                 return;
             end if;
-            select nm into p_name
-              from (
-                    select trim(e.f_name || ' ' || e.l_name) nm
-                      from employees e
-                     where upper(e.emp_id) = upper(p_code)
-                     order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                              e.upd_date desc nulls last, e.id desc
-                   )
-             where rownum = 1;
+            select upper(e.emp_id), trim(e.f_name || ' ' || e.l_name)
+              into p_code, p_name
+              from employees e
+             where e.id = p_id;
+            p_code := nvl(p_code, to_char(p_id));
+            p_name := nvl(p_name, p_code);
         exception
-            when no_data_found then p_name := p_code;
+            when no_data_found then
+                p_code := to_char(p_id);
+                p_name := to_char(p_id);
         end;
 
         procedure lookup_role_name(p_rid in number, p_name out varchar2) is
@@ -1092,33 +1283,35 @@ create or replace package body pkg_df_step_preview_api as
                         p_document_id           => l_doc_id,
                         p_role_id               => l_role_id,
                         p_delegated_from_emp_id => l_del_from);
-                    lookup_emp_name(l_emp_id, l_emp_name);
-                    lookup_emp_name(l_del_from, l_del_name);
+                    lookup_emp_info(l_emp_id, l_emp_code, l_emp_name);
+                    lookup_emp_info(l_del_from, l_del_code, l_del_name);
                     lookup_role_name(l_role_id, l_role_name);
 
-                    l_rec.resolved_emp_id   := l_emp_id;
-                    l_rec.resolved_emp_name := l_emp_name;
-                    l_rec.resolved_role     := l_role_name;
-                    l_rec.delegated_from    := l_del_from;
-                    l_rec.delegated_name    := l_del_name;
+                    l_rec.resolved_emp_id     := l_emp_id;
+                    l_rec.resolved_emp_code   := l_emp_code;
+                    l_rec.resolved_emp_name   := l_emp_name;
+                    l_rec.resolved_role       := l_role_name;
+                    l_rec.delegated_from      := l_del_from;
+                    l_rec.delegated_from_code := l_del_code;
+                    l_rec.delegated_name      := l_del_name;
 
-                    if upper(l_emp_id) = upper(l_doc_creator) then
+                    if l_emp_id = l_doc_creator then
                         l_rec.eval_status := 'SKIPPED';
                         l_rec.eval_reason := 'Resolved actor is the document creator (creator cannot approve own document).';
                         l_skip_cnt := l_skip_cnt + 1;
-                    elsif l_seen_emps.exists(upper(l_emp_id)) then
+                    elsif l_seen_emps.exists(l_emp_id) then
                         l_rec.eval_status := 'SKIPPED';
-                        l_rec.eval_reason := 'Duplicate approver (' || l_emp_id || ') already included in an earlier step.';
+                        l_rec.eval_reason := 'Duplicate approver (' || l_emp_code || ') already included in an earlier step.';
                         l_skip_cnt := l_skip_cnt + 1;
                     else
                         l_rec.eval_status := 'INCLUDED';
                         l_rec.eval_reason := case
                             when l_del_from is not null then
-                                'Delegated from ' || nvl(l_del_name, l_del_from) || ' (' || l_del_from || ').'
+                                'Delegated from ' || nvl(l_del_name, l_del_code) || ' (' || l_del_code || ').'
                             else
                                 'Active route step.'
                         end;
-                        l_seen_emps(upper(l_emp_id)) := true;
+                        l_seen_emps(l_emp_id) := true;
                         l_inc_cnt := l_inc_cnt + 1;
                         l_last_inc_idx := l_cnt + 1;
                     end if;
@@ -1155,7 +1348,23 @@ create or replace package body pkg_df_step_preview_api as
              where d.document_id = l_doc_id;
         else
             l_type_id       := json_num(l_root, 'type_id', 'Document Type');
-            l_creator_emp   := upper(json_str(l_root, 'creator_emp_id'));
+            l_creator_raw   := trim(json_str(l_root, 'creator_emp_id'));
+            if l_creator_raw is not null then
+                if regexp_like(l_creator_raw, '^\d+$') then
+                    l_creator_emp := to_number(l_creator_raw);
+                else
+                    begin
+                        select e.id into l_creator_emp
+                          from employees e
+                         where upper(e.emp_id) = upper(l_creator_raw)
+                           and nvl(e.status, 0) = 1
+                           and rownum = 1;
+                    exception
+                        when no_data_found then
+                            raise_application_error(-20332, 'Active applicant employee not found: ' || l_creator_raw);
+                    end;
+                end if;
+            end if;
             l_company_id    := json_num(l_root, 'company_id', 'Company');
             l_unit_id       := json_num(l_root, 'unit_id', 'Unit');
             l_location_id   := json_num(l_root, 'location_id', 'Location');
@@ -1209,6 +1418,8 @@ create or replace package body pkg_df_step_preview_api as
              where document_id = l_doc_id;
         end if;
 
+        lookup_emp_info(l_doc_creator, l_doc_creator_cd, l_doc_creator_nm);
+
         -- Preview Document Number (rolled back at end)
         begin
             l_doc_no_prev := pkg_df_document.generate_document_no(
@@ -1259,7 +1470,7 @@ create or replace package body pkg_df_step_preview_api as
                     p_step_type      => s.step_type,
                     p_action_req     => s.action_required,
                     p_actor_type     => s.actor_type,
-                    p_actor_id       => s.actor_id,
+                    p_actor_id       => case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end,
                     p_approval_limit => null,
                     p_cond_summary   => l_cond_text,
                     p_cond_ok        => l_cond_ok);
@@ -1283,7 +1494,7 @@ create or replace package body pkg_df_step_preview_api as
                         p_step_type      => 'APPROVAL',
                         p_action_req     => s.action_required,
                         p_actor_type     => s.actor_type,
-                        p_actor_id       => s.actor_id,
+                        p_actor_id       => case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end,
                         p_approval_limit => s.approval_limit,
                         p_cond_summary   => case
                             when s.approval_limit is null then 'Unlimited / Final Tier'
@@ -1312,6 +1523,8 @@ create or replace package body pkg_df_step_preview_api as
         apex_json.write('type_name', l_type_name);
         apex_json.write('is_purchase_yn', l_is_purchase);
         apex_json.write('creator_emp_id', l_doc_creator);
+        apex_json.write('creator_emp_code', l_doc_creator_cd);
+        apex_json.write('creator_emp_name', l_doc_creator_nm);
         apex_json.write('total_amount', l_doc_amount);
         apex_json.write('preview_doc_no', l_doc_no_prev);
         apex_json.write('included_count', l_inc_cnt);
@@ -1346,24 +1559,26 @@ create or replace package body pkg_df_step_preview_api as
         apex_json.open_array('steps');
         for i in 1 .. l_cnt loop
             apex_json.open_object;
-            apex_json.write('step_no',           l_steps(i).step_no);
-            apex_json.write('source_type',       l_steps(i).source_type);
-            apex_json.write('step_name',         l_steps(i).step_name);
-            apex_json.write('step_type',         l_steps(i).step_type);
-            apex_json.write('action_required',   l_steps(i).action_required);
-            apex_json.write('actor_type',        l_steps(i).actor_type);
-            apex_json.write('actor_id',          l_steps(i).actor_id);
-            apex_json.write('actor_label',       fmt_actor_label(l_steps(i).actor_type, l_steps(i).actor_id));
-            apex_json.write('approval_limit',    l_steps(i).approval_limit);
-            apex_json.write('condition_summary', l_steps(i).condition_summary);
-            apex_json.write('eval_status',       l_steps(i).eval_status);
-            apex_json.write('eval_reason',       l_steps(i).eval_reason);
-            apex_json.write('resolved_emp_id',   l_steps(i).resolved_emp_id);
-            apex_json.write('resolved_emp_name', l_steps(i).resolved_emp_name);
-            apex_json.write('resolved_role',     l_steps(i).resolved_role);
-            apex_json.write('delegated_from',    l_steps(i).delegated_from);
-            apex_json.write('delegated_name',    l_steps(i).delegated_name);
-            apex_json.write('is_final_yn',       l_steps(i).is_final_yn);
+            apex_json.write('step_no',             l_steps(i).step_no);
+            apex_json.write('source_type',         l_steps(i).source_type);
+            apex_json.write('step_name',           l_steps(i).step_name);
+            apex_json.write('step_type',           l_steps(i).step_type);
+            apex_json.write('action_required',     l_steps(i).action_required);
+            apex_json.write('actor_type',          l_steps(i).actor_type);
+            apex_json.write('actor_id',            l_steps(i).actor_id);
+            apex_json.write('actor_label',         fmt_actor_label(l_steps(i).actor_type, l_steps(i).actor_id));
+            apex_json.write('approval_limit',      l_steps(i).approval_limit);
+            apex_json.write('condition_summary',   l_steps(i).condition_summary);
+            apex_json.write('eval_status',         l_steps(i).eval_status);
+            apex_json.write('eval_reason',         l_steps(i).eval_reason);
+            apex_json.write('resolved_emp_id',     l_steps(i).resolved_emp_id);
+            apex_json.write('resolved_emp_code',   l_steps(i).resolved_emp_code);
+            apex_json.write('resolved_emp_name',   l_steps(i).resolved_emp_name);
+            apex_json.write('resolved_role',       l_steps(i).resolved_role);
+            apex_json.write('delegated_from',      l_steps(i).delegated_from);
+            apex_json.write('delegated_from_code', l_steps(i).delegated_from_code);
+            apex_json.write('delegated_name',      l_steps(i).delegated_name);
+            apex_json.write('is_final_yn',         l_steps(i).is_final_yn);
             apex_json.close_object;
         end loop;
         apex_json.close_array;

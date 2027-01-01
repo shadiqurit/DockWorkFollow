@@ -2,7 +2,7 @@
 window.DFRolesPage = (function () {
   "use strict";
   var cfg, root, $ = {}, done = false;
-  var st = { p105Url: "", p109Url: "", kpis: {}, roles: [], q: "", filter: "ALL", edId: null, saving: false };
+  var st = { p105Url: "", p109Url: "", isSuperAdmin: false, kpis: {}, roles: [], q: "", filter: "ALL", edId: null, saving: false };
 
   var E = function (v) { return apex.util.escapeHTML(v == null ? "" : String(v)); };
   var byId = function (id) { for (var i = 0; i < st.roles.length; i++) if (Number(st.roles[i].role_id) === Number(id)) return st.roles[i]; return null; };
@@ -27,6 +27,7 @@ window.DFRolesPage = (function () {
 
   function hydrate(d) {
     if (!d) return;
+    if (d.is_super_admin !== undefined) st.isSuperAdmin = !!d.is_super_admin;
     if (d.kpis) st.kpis = d.kpis;
     if (Array.isArray(d.roles)) st.roles = d.roles;
   }
@@ -77,6 +78,7 @@ window.DFRolesPage = (function () {
             '<a href="' + E(p105Link(r.role_id)) + '" class="rl-btn rl-btn-xs rl-btn-ins">Assignees</a>' +
             '<button type="button" class="rl-btn rl-btn-xs" data-a="ed" data-id="' + E(r.role_id) + '">Edit</button>' +
             '<button type="button" class="rl-btn rl-btn-xs ' + (r.active_yn === "Y" ? "rl-btn-rss" : "rl-btn-ems") + '" data-a="tog" data-id="' + E(r.role_id) + '" data-yn="' + tog + '">' + (r.active_yn === "Y" ? "Disable" : "Enable") + "</button>" +
+            (st.isSuperAdmin ? '<button type="button" class="rl-btn rl-btn-xs rl-btn-rss" data-a="del" data-id="' + E(r.role_id) + '"' + (r.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: system role or already referenced"') + '>Delete</button>' : "") +
           "</div></td></tr>";
       }).join("") + "</tbody></table>";
   }
@@ -164,6 +166,15 @@ window.DFRolesPage = (function () {
         ajax(cfg.callbacks.toggle, { x01: id, x02: b.getAttribute("data-yn") },
           function (r) { hydrate(r); render(); msgBox($["rl-page-alert"], "ok", r.message); },
           function (err) { b.disabled = false; msgBox($["rl-page-alert"], "err", err); });
+      } else if (a === "del") {
+        var ro = byId(id);
+        apex.message.confirm('Permanently delete role "' + (ro ? ro.role_name : id) + '"? Allowed only when no assignments, steps, or route transactions exist.', function (ok) {
+          if (!ok) return;
+          b.disabled = true; msgBox($["rl-page-alert"], "", "");
+          ajax(cfg.callbacks.deleteRole || "DELETE_ROLE", { x01: id },
+            function (r) { hydrate(r); render(); msgBox($["rl-page-alert"], "ok", r.message || "Role deleted."); },
+            function (err) { b.disabled = false; msgBox($["rl-page-alert"], "err", err); });
+        });
       }
     });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeDrw(); });

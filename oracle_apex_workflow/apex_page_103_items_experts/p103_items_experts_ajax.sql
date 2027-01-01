@@ -1,6 +1,8 @@
 -- =============================================================================
 -- Page 103 - AJAX Callbacks (Processing -> Ajax Callback)
--- Apply Authorization Scheme: WORKFLOW_ADMIN on all seven callbacks.
+-- Apply Authorization Scheme: WORKFLOW_ADMIN on all nine callbacks.
+-- Note: DELETE_ITEM and DELETE_ITEM_EXPERT enforce Super Admin ONLY
+--       (EMPLOYEES.USER_GRP = 1) inside PKG_DF_ITEM_EXPERT_API and DB triggers.
 -- Note:
 --   - Uses 'error_msg' (not 'error') so APEX apex.server.process does not
 --     intercept business validation errors as generic textStatus = "APEX".
@@ -219,6 +221,52 @@ begin
     apex_json.open_object;
     apex_json.write('ok', true);
     pkg_df_item_expert_api.write_employee_search_json(apex_application.g_x01);
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 8. Ajax Callback Name: DELETE_ITEM (Super Admin Only, No Transactions)
+-- -----------------------------------------------------------------------------
+declare
+    l_item_id number := to_number(apex_application.g_x01);
+begin
+    pkg_df_item_expert_api.delete_item(p_item_id => l_item_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('item_id', l_item_id);
+    apex_json.write('message', 'Item deleted permanently.');
+    pkg_df_item_expert_api.write_dashboard_data_json;
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 9. Ajax Callback Name: DELETE_ITEM_EXPERT (Super Admin Only, No Transactions)
+-- -----------------------------------------------------------------------------
+declare
+    l_ie_id number := to_number(apex_application.g_x01);
+begin
+    pkg_df_item_expert_api.delete_item_expert(p_item_expert_id => l_ie_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('item_expert_id', l_ie_id);
+    apex_json.write('message', 'Item expert assignment deleted permanently.');
+    pkg_df_item_expert_api.write_dashboard_data_json;
     apex_json.close_object;
 exception
     when others then

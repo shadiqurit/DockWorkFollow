@@ -77,8 +77,26 @@ select w.workflow_id,
          where r.workflow_id = w.workflow_id
            and r.active_yn = 'Y') active_rule_count,
        (select count(*)
+          from df_approval_rule r
+         where r.workflow_id = w.workflow_id) total_rule_count,
+       (select count(*)
           from df_document d
          where d.workflow_id = w.workflow_id) document_count,
+       (select count(*)
+          from df_document_route dr
+          join df_workflow_step s on s.step_id = dr.source_id
+         where dr.source_type = 'WORKFLOW_STEP'
+           and s.workflow_id = w.workflow_id) route_usage_count,
+       case
+           when exists (select 1 from df_document d where d.workflow_id = w.workflow_id)
+             or exists (select 1 from df_approval_rule r where r.workflow_id = w.workflow_id)
+             or exists (select 1 from df_document_route dr
+                          join df_workflow_step s on s.step_id = dr.source_id
+                         where dr.source_type = 'WORKFLOW_STEP'
+                           and s.workflow_id = w.workflow_id)
+           then 'N'
+           else 'Y'
+       end can_delete_yn,
        w.created_by,
        w.created_at
   from df_workflow w
@@ -120,6 +138,11 @@ create or replace package pkg_df_workflow_api authid definer as
         p_source_workflow_id in  number,
         p_copy_steps_yn      in  varchar2 default 'Y',
         p_new_workflow_id    out number
+    );
+
+    procedure delete_workflow(
+        p_workflow_id in number,
+        p_emp_id      in number default null
     );
 end pkg_df_workflow_api;
 /
@@ -200,22 +223,31 @@ create or replace package body pkg_df_workflow_api as
     -- -------------------------------------------------------------------------
     function fmt_actor_label(p_actor_type in varchar2, p_actor_id in varchar2) return varchar2 is
         l_label varchar2(300);
+        l_raw   varchar2(60) := trim(p_actor_id);
     begin
         case p_actor_type
             when 'EMPLOYEE' then
                 begin
-                    select lbl into l_label
-                      from (
-                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
-                              from employees e
-                             where upper(e.emp_id) = upper(p_actor_id)
-                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                                      e.upd_date desc nulls last, e.id desc
-                           )
-                     where rownum = 1;
+                    if regexp_like(l_raw, '^\d+$') then
+                        select trim(e.f_name || ' ' || e.l_name) ||
+                               case when e.emp_id is not null then ' (' || upper(e.emp_id) || ')' end
+                          into l_label
+                          from employees e
+                         where e.id = to_number(l_raw);
+                    else
+                        select lbl into l_label
+                          from (
+                                select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                                  from employees e
+                                 where upper(e.emp_id) = upper(l_raw)
+                                 order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                          e.upd_date desc nulls last, e.id desc
+                               )
+                         where rownum = 1;
+                    end if;
                 exception
                     when no_data_found then
-                        l_label := nvl(p_actor_id, 'Unassigned Employee');
+                        l_label := nvl(l_raw, 'Unassigned Employee');
                 end;
             when 'ROLE' then
                 begin
@@ -252,10 +284,11 @@ create or replace package body pkg_df_workflow_api as
     -- Internal JSON writer for a single workflow's steps
     -- -------------------------------------------------------------------------
     procedure write_steps_array(p_workflow_id in number) is
+        l_eff_actor varchar2(60);
     begin
         apex_json.open_array('steps');
         for s in (
-            select step_id, step_no, step_name, step_type, actor_type, actor_id,
+            select step_id, step_no, step_name, step_type, actor_type, actor_id, actor_emp_id,
                    action_required, mandatory_yn, can_review_yn, can_return_yn,
                    can_reject_yn, active_yn,
                    (select count(*)
@@ -266,14 +299,16 @@ create or replace package body pkg_df_workflow_api as
              where s.workflow_id = p_workflow_id
              order by s.step_no
         ) loop
+            l_eff_actor := case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end;
             apex_json.open_object;
             apex_json.write('step_id', s.step_id);
             apex_json.write('step_no', s.step_no);
             apex_json.write('step_name', s.step_name);
             apex_json.write('step_type', s.step_type);
             apex_json.write('actor_type', s.actor_type);
-            apex_json.write('actor_id', s.actor_id);
-            apex_json.write('actor_label', fmt_actor_label(s.actor_type, s.actor_id));
+            apex_json.write('actor_id', l_eff_actor);
+            apex_json.write('actor_emp_id', s.actor_emp_id);
+            apex_json.write('actor_label', fmt_actor_label(s.actor_type, l_eff_actor));
             apex_json.write('action_required', s.action_required);
             apex_json.write('mandatory_yn', s.mandatory_yn);
             apex_json.write('can_review_yn', s.can_review_yn);
@@ -323,7 +358,10 @@ create or replace package body pkg_df_workflow_api as
         apex_json.write('active_step_count', p_rec.active_step_count);
         apex_json.write('total_step_count', p_rec.total_step_count);
         apex_json.write('active_rule_count', p_rec.active_rule_count);
+        apex_json.write('total_rule_count', p_rec.total_rule_count);
         apex_json.write('document_count', p_rec.document_count);
+        apex_json.write('route_usage_count', p_rec.route_usage_count);
+        apex_json.write('can_delete_yn', p_rec.can_delete_yn);
         apex_json.write('created_by', p_rec.created_by);
         apex_json.write('created_at', to_char(p_rec.created_at, 'DD-Mon-YYYY HH24:MI'));
         apex_json.write('steps_url',
@@ -474,6 +512,8 @@ create or replace package body pkg_df_workflow_api as
                count(distinct case when effective_status = 'CURRENT' then type_id end)
           into l_total, l_current, l_inactive, l_types
           from v_df_workflow_admin;
+
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
 
         apex_json.open_object('kpis');
         apex_json.write('total', l_total);
@@ -880,12 +920,12 @@ create or replace package body pkg_df_workflow_api as
             ) loop
                 insert into df_workflow_step (
                     workflow_id, step_no, step_name, step_type,
-                    actor_type, actor_id, action_required,
+                    actor_type, actor_id, actor_emp_id, action_required,
                     mandatory_yn, can_review_yn, can_return_yn,
                     can_reject_yn, active_yn, created_by
                 ) values (
                     p_new_workflow_id, s.step_no, s.step_name, s.step_type,
-                    s.actor_type, s.actor_id, s.action_required,
+                    s.actor_type, s.actor_id, s.actor_emp_id, s.action_required,
                     s.mandatory_yn, s.can_review_yn, s.can_return_yn,
                     s.can_reject_yn, s.active_yn, l_app_user
                 ) returning step_id into l_new_step_id;
@@ -905,6 +945,80 @@ create or replace package body pkg_df_workflow_api as
             rollback to sp_new_version;
             raise;
     end create_new_version;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Workflow (Only When No Documents/Rules/Routes Exist)
+    -- -------------------------------------------------------------------------
+    procedure delete_workflow(
+        p_workflow_id in number,
+        p_emp_id      in number default null
+    ) is
+        l_code      df_workflow.workflow_code%type;
+        l_ver       df_workflow.version_no%type;
+        l_doc_cnt   number;
+        l_rule_cnt  number;
+        l_route_cnt number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_delete_workflow;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete workflows');
+        l_started := true;
+
+        if p_workflow_id is null then
+            raise_application_error(-20260, 'Workflow ID is required.');
+        end if;
+
+        begin
+            select workflow_code, version_no
+              into l_code, l_ver
+              from df_workflow
+             where workflow_id = p_workflow_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20241, 'Workflow not found.');
+        end;
+
+        select count(*) into l_doc_cnt from df_document where workflow_id = p_workflow_id;
+        if l_doc_cnt > 0 then
+            raise_application_error(-20261,
+                'Cannot delete workflow "' || l_code || ' v' || l_ver || '" because ' || l_doc_cnt ||
+                ' document transaction(s) reference it. Deactivate it instead.');
+        end if;
+
+        select count(*)
+          into l_route_cnt
+          from df_document_route dr
+          join df_workflow_step s on s.step_id = dr.source_id
+         where dr.source_type = 'WORKFLOW_STEP'
+           and s.workflow_id = p_workflow_id;
+        if l_route_cnt > 0 then
+            raise_application_error(-20262,
+                'Cannot delete workflow "' || l_code || ' v' || l_ver || '" because ' || l_route_cnt ||
+                ' document route transaction(s) reference its steps. Deactivate it instead.');
+        end if;
+
+        select count(*) into l_rule_cnt from df_approval_rule where workflow_id = p_workflow_id;
+        if l_rule_cnt > 0 then
+            raise_application_error(-20263,
+                'Cannot delete workflow "' || l_code || ' v' || l_ver || '" because ' || l_rule_cnt ||
+                ' approval policy rule(s) are linked to it. Delete unused policies first.');
+        end if;
+
+        delete from df_workflow_condition
+         where step_id in (select step_id from df_workflow_step where workflow_id = p_workflow_id);
+        delete from df_workflow_step where workflow_id = p_workflow_id;
+        delete from df_workflow where workflow_id = p_workflow_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_workflow;
+            raise;
+    end delete_workflow;
 
 end pkg_df_workflow_api;
 /

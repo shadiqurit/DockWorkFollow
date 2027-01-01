@@ -46,6 +46,25 @@ begin
 
     execute immediate q'[
         select count(*)
+          from employees
+         where id is null
+    ]' into l_count;
+    if l_count > 0 then
+        raise_application_error(-20983,
+            'EMPLOYEES has rows with NULL ID. Resolve them before installing workflow.');
+    end if;
+
+    execute immediate q'[
+        select count(*)
+          from (select id from employees group by id having count(*) > 1)
+    ]' into l_count;
+    if l_count > 0 then
+        raise_application_error(-20984,
+            'EMPLOYEES has duplicate ID values. EMPLOYEES.ID must be unique/primary key.');
+    end if;
+
+    execute immediate q'[
+        select count(*)
           from (select upper(emp_id) from employees
                  where emp_id is not null and nvl(status,0) = 1
                  group by upper(emp_id) having count(*) > 1)
@@ -56,6 +75,6 @@ begin
     end if;
 
     dbms_output.put_line(
-        'HR/Org contract is valid (EMPLOYEES + COMPANY + DEPARTMENTS + DESIGNATIONS + BRANCH_DEPO).');
+        'HR/Org contract is valid (EMPLOYEES.ID PK + COMPANY + DEPARTMENTS + DESIGNATIONS + BRANCH_DEPO).');
 end;
 /

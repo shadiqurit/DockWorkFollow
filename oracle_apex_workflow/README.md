@@ -6,6 +6,7 @@ Integrates directly with HRMS master tables (`EMPLOYEES`, `COMPANY`, `DEPARTMENT
 
 | Workflow field | `EMPLOYEES` column | HR Master Table | Reference View |
 |---|---|---|---|
+| `*_EMP_ID` / `ACTOR_EMP_ID` (`NUMBER`, FK) | `ID` (PK) | `EMPLOYEES` (`ID`, `EMP_ID` code, `F_NAME`, `L_NAME`) | `V_DF_EMPLOYEE` |
 | `COMPANY_ID` | `COM_ID` | `COMPANY` (`ID`, `CODE`, `NAME`) | `V_DF_COMPANY` |
 | `DEPARTMENT_ID` | `DEPT_ID` | `DEPARTMENTS` (`ID`, `DEPT_NAME`, `COM_ID`) | `V_DF_DEPARTMENT` |
 | `UNIT_ID` | `BRANCH_ID` | `BRANCH_DEPO` (`ID`, `CODE`, `NAME`, `IS_DEPO`) | `V_DF_BRANCH_DEPO` |
@@ -46,6 +47,7 @@ For a brand-new empty schema using SQLcl / SQL\*Plus:
 - **Sequential multiple reviews:** Any pending approver can request reviews one after another from any active employee; after each review completes, control returns to the requesting approver.
 - **Post-approval distribution:** Approved documents can be distributed internally to `EMPLOYEE` or `DEPARTMENT` without changing `APPROVED` status.
 - **Concurrency & audit safety:** Packages lock pending tasks (`SELECT ... FOR UPDATE`), never commit (APEX owns transactions), and keep `DF_ACTION_HISTORY` strictly insert-only.
+- **Super Admin delete policy (all `DF_*` tables):** Only **Super Admin** (active `EMPLOYEES.USER_GRP = 1` / `USER_GROUP` `'Super Admin'`) may physically delete any `DF_*` master/setup or unsubmitted draft record, and **only if no transaction has happened** on it. Enforced at three layers: `PKG_DF_SECURITY.ASSERT_SUPER_ADMIN`, all `PKG_DF_*` APIs, and `BEFORE DELETE` triggers on all `DF_*` tables (`21_super_admin_delete_guards.sql`).
 
 ## Clean File Map
 
@@ -71,6 +73,7 @@ For a brand-new empty schema using SQLcl / SQL\*Plus:
 | `18_item_expert_api.sql` | `V_DF_ITEM_ADMIN`, `V_DF_ITEM_EXPERT_ADMIN`, `PKG_DF_ITEM_EXPERT_API` (Page 103) |
 | `19_document_type_api.sql` | `V_DF_DOCUMENT_TYPE_ADMIN`, `V_DF_NUMBER_FORMAT_ADMIN`, `PKG_DF_DOCUMENT_TYPE_API` (Page 101) |
 | `20_role_assignment_api.sql` | `V_DF_ROLE_ADMIN`, `PKG_DF_ROLE_API` (Pages 104 & 105) |
+| `21_super_admin_delete_guards.sql` | DB-level `BEFORE DELETE` Super Admin + no-transaction guards on all `DF_*` tables |
 | `apex_page_101_document_types/` | Modular HTML/CSS/JS/AJAX for Page 101 (Document Types & Number Formats) |
 | `apex_page_103_items_experts/` | Modular HTML/CSS/JS/AJAX for Page 103 (Items & Item Experts) |
 | `apex_pages_104_105_roles/` | Modular HTML/CSS/JS/AJAX for Pages 104 & 105 (Roles & Role Assignments) |

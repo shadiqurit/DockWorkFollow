@@ -86,9 +86,9 @@ declare
     l_count number;
 begin
     select count(*) into l_count from employees e
-     where upper(e.emp_id) = upper(:new.emp_id) and nvl(e.status,0) = 1;
+     where e.id = :new.emp_id and nvl(e.status,0) = 1;
     if l_count <> 1 then
-        raise_application_error(-20096, 'DF_APP_USER requires one active EMPLOYEES.EMP_ID.');
+        raise_application_error(-20096, 'DF_APP_USER requires one active EMPLOYEES.ID.');
     end if;
 end;
 /
@@ -100,9 +100,9 @@ declare
     l_count number;
 begin
     select count(*) into l_count from employees e
-     where upper(e.emp_id) = upper(:new.emp_id) and nvl(e.status,0) = 1;
+     where e.id = :new.emp_id and nvl(e.status,0) = 1;
     if l_count <> 1 then
-        raise_application_error(-20097, 'Role assignment requires one active EMPLOYEES.EMP_ID.');
+        raise_application_error(-20097, 'Role assignment requires one active EMPLOYEES.ID.');
     end if;
 end;
 /
@@ -114,9 +114,9 @@ declare
     l_count number;
 begin
     select count(*) into l_count from employees e
-     where upper(e.emp_id) = upper(:new.emp_id) and nvl(e.status,0) = 1;
+     where e.id = :new.emp_id and nvl(e.status,0) = 1;
     if l_count <> 1 then
-        raise_application_error(-20098, 'Item expert requires one active EMPLOYEES.EMP_ID.');
+        raise_application_error(-20098, 'Item expert requires one active EMPLOYEES.ID.');
     end if;
 end;
 /
@@ -128,10 +128,84 @@ declare
     l_count number;
 begin
     select count(*) into l_count from employees e
-     where upper(e.emp_id) in (upper(:new.from_emp_id), upper(:new.to_emp_id))
+     where e.id in (:new.from_emp_id, :new.to_emp_id)
        and nvl(e.status,0) = 1;
     if l_count <> 2 then
-        raise_application_error(-20099, 'Delegation requires two active EMPLOYEES.EMP_ID values.');
+        raise_application_error(-20099, 'Delegation requires two active EMPLOYEES.ID values.');
+    end if;
+end;
+/
+
+create or replace trigger df_workflow_step_actor_biu
+before insert or update of actor_type, actor_id, actor_emp_id on df_workflow_step
+for each row
+declare
+    l_emp_id number;
+begin
+    if upper(trim(:new.actor_type)) = 'EMPLOYEE' then
+        if :new.actor_emp_id is null and trim(:new.actor_id) is not null then
+            if regexp_like(trim(:new.actor_id), '^\d+$') then
+                :new.actor_emp_id := to_number(trim(:new.actor_id));
+            else
+                begin
+                    select id into l_emp_id
+                      from (
+                            select e.id
+                              from employees e
+                             where upper(e.emp_id) = upper(trim(:new.actor_id))
+                             order by case when nvl(e.status,0) = 1 then 0 else 1 end,
+                                      e.upd_date desc nulls last, e.id desc
+                           )
+                     where rownum = 1;
+                    :new.actor_emp_id := l_emp_id;
+                exception
+                    when no_data_found then
+                        raise_application_error(-20096, 'Workflow step EMPLOYEE actor not found in EMPLOYEES: ' || :new.actor_id);
+                end;
+            end if;
+        end if;
+        if :new.actor_emp_id is not null then
+            :new.actor_id := to_char(:new.actor_emp_id);
+        end if;
+    else
+        :new.actor_emp_id := null;
+    end if;
+end;
+/
+
+create or replace trigger df_approval_rule_step_actor_biu
+before insert or update of actor_type, actor_id, actor_emp_id on df_approval_rule_step
+for each row
+declare
+    l_emp_id number;
+begin
+    if upper(trim(:new.actor_type)) = 'EMPLOYEE' then
+        if :new.actor_emp_id is null and trim(:new.actor_id) is not null then
+            if regexp_like(trim(:new.actor_id), '^\d+$') then
+                :new.actor_emp_id := to_number(trim(:new.actor_id));
+            else
+                begin
+                    select id into l_emp_id
+                      from (
+                            select e.id
+                              from employees e
+                             where upper(e.emp_id) = upper(trim(:new.actor_id))
+                             order by case when nvl(e.status,0) = 1 then 0 else 1 end,
+                                      e.upd_date desc nulls last, e.id desc
+                           )
+                     where rownum = 1;
+                    :new.actor_emp_id := l_emp_id;
+                exception
+                    when no_data_found then
+                        raise_application_error(-20096, 'Approval rule step EMPLOYEE actor not found in EMPLOYEES: ' || :new.actor_id);
+                end;
+            end if;
+        end if;
+        if :new.actor_emp_id is not null then
+            :new.actor_id := to_char(:new.actor_emp_id);
+        end if;
+    else
+        :new.actor_emp_id := null;
     end if;
 end;
 /

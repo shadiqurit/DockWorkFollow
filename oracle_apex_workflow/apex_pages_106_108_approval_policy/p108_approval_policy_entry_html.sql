@@ -7,9 +7,11 @@
 -- =============================================================================
 
 declare
-    l_rule_id   number;
-    l_rule      df_approval_rule%rowtype;
-    l_is_edit   boolean := false;
+    l_rule_id        number;
+    l_rule           df_approval_rule%rowtype;
+    l_is_edit        boolean := false;
+    l_is_super_admin boolean := (pkg_df_security.is_super_admin = 'Y');
+    l_rule_tx_cnt    number := 0;
     l_list_url  varchar2(4000);
     l_wf_url    varchar2(4000);
     l_prev_url  varchar2(4000);
@@ -40,6 +42,12 @@ begin
         begin
             select * into l_rule from df_approval_rule where rule_id = l_rule_id;
             l_is_edit := true;
+            select count(*)
+              into l_rule_tx_cnt
+              from df_document_route dr
+              join df_approval_rule_step s on s.rule_step_id = dr.source_id
+             where dr.source_type = 'APPROVAL_RULE'
+               and s.rule_id = l_rule_id;
         exception
             when no_data_found then
                 l_is_edit := false;
@@ -92,6 +100,11 @@ begin
     sys.htp.p('    </label>');
     sys.htp.p('    <a class="ap-btn" href="' || ha(l_prev_url) || '"><span class="fa fa-play-circle"></span> Preview (113)</a>');
     sys.htp.p('    <a class="ap-btn" href="' || ha(l_list_url) || '">Cancel</a>');
+    if l_is_edit and l_is_super_admin then
+        sys.htp.p('    <button type="button" id="ap-btn-delete" class="ap-btn ap-btn-danger-soft"' ||
+                  case when l_rule_tx_cnt = 0 then '' else ' disabled title="Cannot delete: ' || l_rule_tx_cnt || ' route transaction(s) reference this policy"' end ||
+                  '><span class="fa fa-trash-o"></span> Delete Policy</button>');
+    end if;
     sys.htp.p('    <button type="button" id="ap-btn-save" class="ap-btn ap-btn-primary"><span class="fa fa-save"></span> Save Policy</button>');
     sys.htp.p('  </div>');
     sys.htp.p('</div>');

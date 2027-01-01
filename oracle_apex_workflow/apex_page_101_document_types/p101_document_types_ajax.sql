@@ -1,6 +1,8 @@
 -- =============================================================================
 -- Page 101 - AJAX Callbacks (Processing -> Ajax Callback)
--- Apply Authorization Scheme: WORKFLOW_ADMIN on all six callbacks.
+-- Apply Authorization Scheme: WORKFLOW_ADMIN on all eight callbacks.
+-- Note: DELETE_DOC_TYPE and DELETE_NUMBER_FORMAT enforce Super Admin ONLY
+--       (EMPLOYEES.USER_GRP = 1) inside PKG_DF_DOCUMENT_TYPE_API and DB triggers.
 -- Note:
 --   - Uses 'error_msg' (not 'error') so APEX apex.server.process does not
 --     intercept business validation errors as generic textStatus = "APEX".
@@ -204,6 +206,52 @@ begin
     apex_json.write('type_id', l_type_id);
     apex_json.write('number_format_id', l_fmt_id);
     apex_json.write('message', 'Global default number format provisioned and activated.');
+    pkg_df_document_type_api.write_dashboard_data_json;
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 7. Ajax Callback Name: DELETE_DOC_TYPE (Super Admin Only, No Transactions)
+-- -----------------------------------------------------------------------------
+declare
+    l_type_id number := to_number(apex_application.g_x01);
+begin
+    pkg_df_document_type_api.delete_document_type(p_type_id => l_type_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('type_id', l_type_id);
+    apex_json.write('message', 'Document type deleted permanently.');
+    pkg_df_document_type_api.write_dashboard_data_json;
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 8. Ajax Callback Name: DELETE_NUMBER_FORMAT (Super Admin Only, No Serials Issued)
+-- -----------------------------------------------------------------------------
+declare
+    l_fmt_id number := to_number(apex_application.g_x01);
+begin
+    pkg_df_document_type_api.delete_number_format(p_number_format_id => l_fmt_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('number_format_id', l_fmt_id);
+    apex_json.write('message', 'Number format deleted permanently.');
     pkg_df_document_type_api.write_dashboard_data_json;
     apex_json.close_object;
 exception

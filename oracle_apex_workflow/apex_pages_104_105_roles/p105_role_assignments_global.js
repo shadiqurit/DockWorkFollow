@@ -3,7 +3,7 @@ window.DFRoleAssignmentsPage = (function () {
   "use strict";
   var cfg, root, $ = {}, done = false, empTimer = null;
   var st = {
-    today: "", p104Url: "", p113Url: "", kpis: {}, roles: [], asgs: [],
+    today: "", p104Url: "", p113Url: "", isSuperAdmin: false, kpis: {}, roles: [], asgs: [],
     companies: [], units: [], locations: [], depts: [],
     q: "", fRole: "", fComp: "", fDept: "", fSpec: "ALL", fStatus: "ALL",
     edId: null, pickedEmp: null, saving: false, empCache: []
@@ -46,6 +46,7 @@ window.DFRoleAssignmentsPage = (function () {
 
   function hydrate(d) {
     if (!d) return;
+    if (d.is_super_admin !== undefined) st.isSuperAdmin = !!d.is_super_admin;
     if (d.kpis) st.kpis = d.kpis;
     if (Array.isArray(d.roles)) st.roles = d.roles;
     if (Array.isArray(d.assignments)) st.asgs = d.assignments;
@@ -105,7 +106,7 @@ window.DFRoleAssignmentsPage = (function () {
       if (st.fStatus === "HR_ALERT") { if (!(a.effective_status === "CURRENT" && a.emp_active_yn !== "Y")) return false; }
       else if (st.fStatus === "NON_CURR") { if (a.effective_status === "CURRENT") return false; }
       else if (st.fStatus !== "ALL" && a.effective_status !== st.fStatus) return false;
-      return !q || [a.emp_id, a.employee_name, a.designation_name, a.role_code, a.role_name, a.scope_summary].join(" ").toLowerCase().indexOf(q) !== -1;
+      return !q || [a.emp_id, a.emp_code, a.employee_name, a.designation_name, a.role_code, a.role_name, a.scope_summary].join(" ").toLowerCase().indexOf(q) !== -1;
     });
     $["ra-cnt"].textContent = rows.length + " of " + st.asgs.length + " assignments";
     if (!rows.length) { $["ra-tbl"].innerHTML = '<div class="rl-empty">No matching role assignments found.</div>'; return; }
@@ -113,9 +114,10 @@ window.DFRoleAssignmentsPage = (function () {
     $["ra-tbl"].innerHTML = '<table class="rl-tbl"><thead><tr><th>Role</th><th>Employee</th><th>Scope &amp; Specificity</th><th>Priority</th><th>Effective Dates</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead><tbody>' +
       rows.map(function (a) {
         var tog = a.active_yn === "Y" ? "N" : "Y";
+        var empCode = a.emp_code || a.emp_id;
         return "<tr>" +
           '<td><div><b>' + E(a.role_name) + '</b></div><span class="rl-code">' + E(a.role_code) + "</span></td>" +
-          '<td><div class="rl-row" style="flex-wrap:nowrap;"><span class="rl-av">' + E(ini(a.employee_name, a.emp_id)) + "</span><div><div><b>" + E(a.employee_name) + '</b> <span class="rl-code">' + E(a.emp_id) + "</span>" +
+          '<td><div class="rl-row" style="flex-wrap:nowrap;"><span class="rl-av">' + E(ini(a.employee_name, empCode)) + "</span><div><div><b>" + E(a.employee_name) + '</b> <span class="rl-code">' + E(empCode) + "</span>" +
             (a.emp_active_yn !== "Y" ? ' <span class="rl-b rl-b-er">HR Inactive</span>' : "") + '</div><div class="rl-help">' + E(a.designation_name || a.email || "") + "</div></div></div></td>" +
           '<td><div class="rl-row">' + specDots(Number(a.scope_specificity || 0)) + '<span class="rl-help">' + E(a.scope_specificity) + '/4</span></div><div style="margin-top:2px;">' + E(a.scope_summary) + "</div></td>" +
           '<td><b class="rl-mono">' + E(a.priority_no) + "</b></td>" +
@@ -125,6 +127,7 @@ window.DFRoleAssignmentsPage = (function () {
             '<button type="button" class="rl-btn rl-btn-xs" data-a="ed" data-id="' + E(a.assignment_id) + '">Edit</button>' +
             '<button type="button" class="rl-btn rl-btn-xs" data-a="cl" data-id="' + E(a.assignment_id) + '">Clone</button>' +
             '<button type="button" class="rl-btn rl-btn-xs ' + (a.active_yn === "Y" ? "rl-btn-rss" : "rl-btn-ems") + '" data-a="tog" data-id="' + E(a.assignment_id) + '" data-yn="' + tog + '">' + (a.active_yn === "Y" ? "Disable" : "Enable") + "</button>" +
+            (st.isSuperAdmin ? '<button type="button" class="rl-btn rl-btn-xs rl-btn-rss" data-a="del" data-id="' + E(a.assignment_id) + '"' + (a.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: used in ' + E(a.tx_usage_count || 1) + ' route transaction(s)"') + '>Delete</button>' : "") +
           "</div></td></tr>";
       }).join("") + "</tbody></table>";
   }
@@ -153,7 +156,7 @@ window.DFRoleAssignmentsPage = (function () {
       return;
     }
     var w = cands[0];
-    $["ra-sim-out"].innerHTML = '<div class="rl-sb"><div><span class="rl-b rl-b-ok">Winner</span> <b>' + E(w.employee_name) + '</b> <span class="rl-code">' + E(w.emp_id) + '</span> <span class="rl-help">' + E(w.designation_name || "") + " | Scope " + E(w.scope_specificity) + "/4 (" + E(w.scope_summary) + ") | Priority " + E(w.priority_no) + (cands.length > 1 ? (" | +" + (cands.length - 1) + " fallback") : "") + '</span></div>' +
+    $["ra-sim-out"].innerHTML = '<div class="rl-sb"><div><span class="rl-b rl-b-ok">Winner</span> <b>' + E(w.employee_name) + '</b> <span class="rl-code">' + E(w.emp_code || w.emp_id) + '</span> <span class="rl-help">' + E(w.designation_name || "") + " | Scope " + E(w.scope_specificity) + "/4 (" + E(w.scope_summary) + ") | Priority " + E(w.priority_no) + (cands.length > 1 ? (" | +" + (cands.length - 1) + " fallback") : "") + '</span></div>' +
       '<button type="button" class="rl-btn rl-btn-xs" data-a="ed" data-id="' + E(w.assignment_id) + '">Edit Winner</button></div>';
   }
 
@@ -204,7 +207,7 @@ window.DFRoleAssignmentsPage = (function () {
     $["fa-to"].value = (ex && !clone) ? (ex.effective_to || "") : "";
     $["fa-active"].checked = (!ex || clone) ? true : ex.active_yn === "Y";
 
-    if (ex && !clone) setPickedEmp({ code: ex.emp_id, name: ex.employee_name, designation_name: ex.designation_name, email: ex.email });
+    if (ex && !clone) setPickedEmp({ id: ex.emp_id, code: ex.emp_code || ex.emp_id, name: ex.employee_name, designation_name: ex.designation_name, email: ex.email });
     else setPickedEmp(null);
 
     updSpec();
@@ -291,12 +294,12 @@ window.DFRoleAssignmentsPage = (function () {
 
     $["ra-d-save"].onclick = function () {
       if (st.saving) return; msgBox($["ra-d-err"], "", "");
-      var rid = N($["fa-role"].value), empCode = st.pickedEmp ? st.pickedEmp.code : $["fa-emp-q"].value.trim().toUpperCase();
+      var rid = N($["fa-role"].value), empVal = st.pickedEmp ? st.pickedEmp.id : $["fa-emp-q"].value.trim().toUpperCase();
       if (rid === null) { msgBox($["ra-d-err"], "err", "Workflow Role is required."); return; }
-      if (!empCode) { msgBox($["ra-d-err"], "err", "Select an active HR Employee."); return; }
+      if (empVal === null || empVal === "") { msgBox($["ra-d-err"], "err", "Select an active HR Employee."); return; }
       var cid = N($["fa-comp"].value), uid = N($["fa-unit"].value), lid = N($["fa-loc"].value), did = N($["fa-dept"].value);
       var p = {
-        assignment_id: st.edId, role_id: rid, emp_id: empCode,
+        assignment_id: st.edId, role_id: rid, emp_id: empVal,
         company_id: cid, company_code: codeOf(st.companies, cid) || null,
         unit_id: uid, unit_code: codeOf(st.units, uid) || null,
         location_id: lid, location_code: codeOf(st.locations, lid) || null,
@@ -329,6 +332,15 @@ window.DFRoleAssignmentsPage = (function () {
         ajax(cfg.callbacks.toggle, { x01: id, x02: b.getAttribute("data-yn") },
           function (r) { hydrate(r); renderAll(); msgBox($["ra-page-alert"], "ok", r.message); },
           function (err) { b.disabled = false; msgBox($["ra-page-alert"], "err", err); });
+      } else if (a === "del") {
+        var asg = byId(st.asgs, "assignment_id", id);
+        apex.message.confirm('Permanently delete role assignment for "' + (asg ? (asg.employee_name + " - " + asg.role_name) : id) + '"? Allowed only when no document route transactions used it.', function (ok) {
+          if (!ok) return;
+          b.disabled = true; msgBox($["ra-page-alert"], "", "");
+          ajax(cfg.callbacks.deleteAssignment || "DELETE_ROLE_ASSIGNMENT", { x01: id },
+            function (r) { hydrate(r); renderAll(); msgBox($["ra-page-alert"], "ok", r.message || "Assignment deleted."); },
+            function (err) { b.disabled = false; msgBox($["ra-page-alert"], "err", err); });
+        });
       }
     });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeDrw(); });

@@ -7,6 +7,7 @@ DFWorkflowStepsPage.init({
   callbacks: {
     get: "GET_WORKFLOW_STEPS",
     save: "SAVE_WORKFLOW_STEPS",
+    deleteStep: "DELETE_WORKFLOW_STEP",
     searchEmp: "SEARCH_EMPLOYEES"
   }
 });

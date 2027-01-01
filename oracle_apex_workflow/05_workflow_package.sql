@@ -1,44 +1,44 @@
 create or replace package pkg_df_workflow authid definer as
     procedure submit_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2 default null);
 
     procedure forward_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2 default null);
 
     procedure recommend_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 
     procedure approve_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2 default null);
 
     procedure return_document(
         p_document_id      in number,
-        p_emp_id           in varchar2,
+        p_emp_id           in number,
         p_return_mode      in varchar2,
         p_return_route_id  in number default null,
         p_comments         in varchar2);
 
     procedure resubmit_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 
     procedure reject_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 
     procedure cancel_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 end pkg_df_workflow;
 /
@@ -47,9 +47,9 @@ create or replace package body pkg_df_workflow as
     procedure activate_route(
         p_document_id number,
         p_route_id number,
-        p_assigned_by varchar2,
+        p_assigned_by number,
         p_document_status varchar2 default 'IN_PROCESS') is
-        l_emp_id varchar2(30);
+        l_emp_id number;
         l_task_id number;
     begin
         update df_document_route
@@ -61,7 +61,7 @@ create or replace package body pkg_df_workflow as
         end if;
         select assigned_emp_id into l_emp_id from df_document_route where route_id = p_route_id;
         insert into df_task(document_id, route_id, task_type, assigned_to_emp_id, assigned_by_emp_id)
-        values (p_document_id, p_route_id, 'WORKFLOW', l_emp_id, upper(trim(p_assigned_by)))
+        values (p_document_id, p_route_id, 'WORKFLOW', l_emp_id, p_assigned_by)
         returning task_id into l_task_id;
         update df_document
            set current_status = p_document_status,
@@ -72,9 +72,9 @@ create or replace package body pkg_df_workflow as
 
     procedure submit_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2 default null) is
-        l_creator varchar2(30);
+        l_creator number;
         l_status varchar2(20);
         l_type_id number;
         l_company_id number;
@@ -85,7 +85,7 @@ create or replace package body pkg_df_workflow as
         l_purchase_yn varchar2(1);
         l_workflow_id number;
         l_route_id number;
-        l_assignee varchar2(30);
+        l_assignee number;
         l_count number;
         l_document_no varchar2(60);
     begin
@@ -101,7 +101,7 @@ create or replace package body pkg_df_workflow as
         if l_status <> 'DRAFT' then
             raise_application_error(-20031, 'Only a DRAFT document may be submitted.');
         end if;
-        if upper(l_creator) <> upper(trim(p_emp_id)) then
+        if l_creator <> p_emp_id then
             raise_application_error(-20032, 'Only the creator may submit this document.');
         end if;
         if l_purchase_yn = 'Y' then
@@ -123,7 +123,9 @@ create or replace package body pkg_df_workflow as
                current_status = 'SUBMITTED', submitted_at = systimestamp
          where document_id = p_document_id;
 
-        pkg_df_document.create_version(p_document_id, p_emp_id, 'Initial submission');
+        pkg_df_document.create_version(p_document_id,
+            coalesce(sys_context('APEX$SESSION','APP_USER'), to_char(p_emp_id)),
+            'Initial submission');
         pkg_df_rule.build_route(p_document_id, l_workflow_id);
         select route_id, assigned_emp_id into l_route_id, l_assignee
           from (select route_id, assigned_emp_id from df_document_route
@@ -141,7 +143,7 @@ create or replace package body pkg_df_workflow as
 
     procedure complete_step(
         p_document_id number,
-        p_emp_id varchar2,
+        p_emp_id number,
         p_action varchar2,
         p_comments varchar2) is
         l_task_id number;
@@ -152,7 +154,7 @@ create or replace package body pkg_df_workflow as
         l_is_final varchar2(1);
         l_old_status varchar2(20);
         l_next_route_id number;
-        l_next_emp varchar2(30);
+        l_next_emp number;
         l_action varchar2(30) := upper(trim(p_action));
         l_expected varchar2(30);
     begin
@@ -166,7 +168,7 @@ create or replace package body pkg_df_workflow as
          where t.document_id = p_document_id
            and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
-           and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
+           and t.assigned_to_emp_id = p_emp_id
          for update of t.status;
 
         l_expected := case l_required
@@ -221,14 +223,14 @@ create or replace package body pkg_df_workflow as
     end complete_step;
 
     procedure forward_document(
-        p_document_id in number, p_emp_id in varchar2,
+        p_document_id in number, p_emp_id in number,
         p_comments in varchar2 default null) is
     begin
         complete_step(p_document_id, p_emp_id, 'FORWARDED', p_comments);
     end;
 
     procedure recommend_document(
-        p_document_id in number, p_emp_id in varchar2, p_comments in varchar2) is
+        p_document_id in number, p_emp_id in number, p_comments in varchar2) is
     begin
         if trim(p_comments) is null then
             raise_application_error(-20039, 'Recommendation comments are required.');
@@ -237,7 +239,7 @@ create or replace package body pkg_df_workflow as
     end;
 
     procedure approve_document(
-        p_document_id in number, p_emp_id in varchar2,
+        p_document_id in number, p_emp_id in number,
         p_comments in varchar2 default null) is
     begin
         complete_step(p_document_id, p_emp_id, 'APPROVED', p_comments);
@@ -245,7 +247,7 @@ create or replace package body pkg_df_workflow as
 
     procedure return_document(
         p_document_id      in number,
-        p_emp_id           in varchar2,
+        p_emp_id           in number,
         p_return_mode      in varchar2,
         p_return_route_id  in number default null,
         p_comments         in varchar2) is
@@ -255,10 +257,10 @@ create or replace package body pkg_df_workflow as
         l_current_step number;
         l_can_return varchar2(1);
         l_old_status varchar2(20);
-        l_creator varchar2(30);
+        l_creator number;
         l_target_route number;
         l_target_step number;
-        l_target_emp varchar2(30);
+        l_target_emp number;
         l_mode varchar2(20) := upper(trim(p_return_mode));
     begin
         if trim(p_comments) is null then
@@ -272,7 +274,7 @@ create or replace package body pkg_df_workflow as
           join df_document d on d.document_id = t.document_id
          where t.document_id = p_document_id and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
-           and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
+           and t.assigned_to_emp_id = p_emp_id
          for update of t.status;
         if l_can_return <> 'Y' then
             raise_application_error(-20041, 'Return is not allowed at this route step.');
@@ -326,15 +328,15 @@ create or replace package body pkg_df_workflow as
 
     procedure resubmit_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2) is
-        l_creator varchar2(30);
+        l_creator number;
         l_status varchar2(20);
         l_current_route number;
         l_new_version number;
         l_workflow_id number;
         l_first_route number;
-        l_first_emp varchar2(30);
+        l_first_emp number;
     begin
         if trim(p_comments) is null then
             raise_application_error(-20044, 'Resubmission change reason is required.');
@@ -342,7 +344,7 @@ create or replace package body pkg_df_workflow as
         select creator_emp_id, current_status, current_route_id, version_no + 1
           into l_creator, l_status, l_current_route, l_new_version
           from df_document where document_id = p_document_id for update;
-        if upper(l_creator) <> upper(trim(p_emp_id)) or l_status <> 'RETURNED'
+        if l_creator <> p_emp_id or l_status <> 'RETURNED'
            or l_current_route is not null then
             raise_application_error(-20045, 'Only the creator may resubmit a document returned to the creator.');
         end if;
@@ -355,7 +357,9 @@ create or replace package body pkg_df_workflow as
            set version_no = l_new_version,
                workflow_id = l_workflow_id
          where document_id = p_document_id;
-        pkg_df_document.create_version(p_document_id, p_emp_id, p_comments);
+        pkg_df_document.create_version(p_document_id,
+            coalesce(sys_context('APEX$SESSION','APP_USER'), to_char(p_emp_id)),
+            p_comments);
 
         update df_document_route
            set status = 'CANCELLED'
@@ -380,7 +384,7 @@ create or replace package body pkg_df_workflow as
 
     procedure reject_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2) is
         l_task_id number;
         l_route_id number;
@@ -397,7 +401,7 @@ create or replace package body pkg_df_workflow as
           join df_document d on d.document_id = t.document_id
          where t.document_id = p_document_id and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
-           and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
+           and t.assigned_to_emp_id = p_emp_id
          for update of t.status;
         if l_can_reject <> 'Y' then
             raise_application_error(-20048, 'Reject is not allowed at this route step.');
@@ -421,9 +425,9 @@ create or replace package body pkg_df_workflow as
 
     procedure cancel_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2) is
-        l_creator varchar2(30);
+        l_creator number;
         l_status varchar2(20);
     begin
         if trim(p_comments) is null then
@@ -431,7 +435,7 @@ create or replace package body pkg_df_workflow as
         end if;
         select creator_emp_id, current_status into l_creator, l_status
           from df_document where document_id = p_document_id for update;
-        if upper(l_creator) <> upper(trim(p_emp_id)) or l_status not in ('DRAFT','RETURNED') then
+        if l_creator <> p_emp_id or l_status not in ('DRAFT','RETURNED') then
             raise_application_error(-20051, 'Only the creator may cancel a DRAFT or RETURNED document.');
         end if;
         update df_task set status = 'CANCELLED', completed_at = systimestamp

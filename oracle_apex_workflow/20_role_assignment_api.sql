@@ -69,6 +69,18 @@ select r.role_id,
            ) then 'UNASSIGNED'
            else 'COVERED'
        end coverage_status,
+       case
+           when upper(r.role_code) in ('DEPT_HEAD', 'CONCERNED_ED')
+             or exists (select 1 from df_role_assignment ra where ra.role_id = r.role_id)
+             or exists (select 1 from df_delegation dl where dl.role_id = r.role_id)
+             or exists (select 1 from df_document_route dr where dr.assigned_role_id = r.role_id)
+             or exists (select 1 from df_workflow_step ws
+                         where ws.actor_type = 'ROLE' and upper(ws.actor_id) = upper(r.role_code))
+             or exists (select 1 from df_approval_rule_step ars
+                         where ars.actor_type = 'ROLE' and upper(ars.actor_id) = upper(r.role_code))
+           then 'N'
+           else 'Y'
+       end can_delete_yn,
        r.created_by,
        r.created_at
   from df_role r;
@@ -101,6 +113,11 @@ create or replace package pkg_df_role_api authid definer as
         p_target_yn in varchar2
     );
 
+    procedure delete_role(
+        p_role_id in number,
+        p_emp_id  in number default null
+    );
+
     -- Transactional Role Assignment operations (Page 105)
     procedure save_role_assignment_json(
         p_payload       in  clob,
@@ -110,6 +127,22 @@ create or replace package pkg_df_role_api authid definer as
     procedure toggle_assignment_active(
         p_assignment_id in number,
         p_target_yn     in varchar2
+    );
+
+    procedure delete_role_assignment(
+        p_assignment_id in number,
+        p_emp_id        in number default null
+    );
+
+    -- Super Admin delete helpers for Delegations and App User aliases
+    procedure delete_delegation(
+        p_delegation_id in number,
+        p_emp_id        in number default null
+    );
+
+    procedure delete_app_user(
+        p_app_user_id in number,
+        p_emp_id      in number default null
     );
 end pkg_df_role_api;
 /
@@ -273,7 +306,7 @@ create or replace package body pkg_df_role_api as
             raise_application_error(-20621, 'Selected Role does not exist.');
         end if;
 
-        if trim(l_ra.emp_id) is null then
+        if l_ra.emp_id is null then
             raise_application_error(-20622, 'Employee is required.');
         end if;
 
@@ -299,12 +332,12 @@ create or replace package body pkg_df_role_api as
         select count(*)
           into l_emp_cnt
           from employees e
-         where upper(e.emp_id) = upper(l_ra.emp_id)
+         where e.id = l_ra.emp_id
            and nvl(e.status, 0) = 1;
 
         if l_emp_cnt <> 1 then
             raise_application_error(-20627,
-                'Employee "' || upper(l_ra.emp_id) || '" must match exactly one active row in EMPLOYEES.');
+                'Employee ID "' || l_ra.emp_id || '" must match one active row in EMPLOYEES.');
         end if;
 
         if l_ra.active_yn = 'Y' then
@@ -314,7 +347,7 @@ create or replace package body pkg_df_role_api as
               from df_role_assignment x
              where x.assignment_id <> l_ra.assignment_id
                and x.role_id = l_ra.role_id
-               and upper(x.emp_id) = upper(l_ra.emp_id)
+               and x.emp_id = l_ra.emp_id
                and x.active_yn = 'Y'
                and nvl(x.company_id, -1)    = nvl(l_ra.company_id, -1)
                and nvl(x.unit_id, -1)       = nvl(l_ra.unit_id, -1)
@@ -325,7 +358,7 @@ create or replace package body pkg_df_role_api as
 
             if l_same_emp > 0 then
                 raise_application_error(-20628,
-                    'Employee "' || upper(l_ra.emp_id) ||
+                    'Employee ID "' || l_ra.emp_id ||
                     '" already has an overlapping active assignment for this role and exact organizational scope.');
             end if;
 
@@ -373,6 +406,8 @@ create or replace package body pkg_df_role_api as
           into l_total_roles, l_active_roles, l_covered_roles, l_unassigned_roles, l_curr_assignments
           from v_df_role_admin;
 
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
+
         apex_json.open_object('kpis');
         apex_json.write('total_roles',        l_total_roles);
         apex_json.write('active_roles',       l_active_roles);
@@ -403,6 +438,7 @@ create or replace package body pkg_df_role_api as
             apex_json.write('route_usage_count',         r.route_usage_count);
             apex_json.write('code_locked_yn',            r.code_locked_yn);
             apex_json.write('coverage_status',           r.coverage_status);
+            apex_json.write('can_delete_yn',             r.can_delete_yn);
             apex_json.write('created_by',                r.created_by);
             apex_json.write('created_at',                to_char(r.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -450,6 +486,8 @@ create or replace package body pkg_df_role_api as
           into l_unassigned_roles
           from v_df_role_admin
          where coverage_status = 'UNASSIGNED';
+
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
 
         apex_json.open_object('kpis');
         apex_json.write('total_assignments',    l_total_asg);
@@ -503,7 +541,8 @@ create or replace package body pkg_df_role_api as
             apex_json.write('role_code',           a.role_code);
             apex_json.write('role_name',           a.role_name);
             apex_json.write('emp_id',              a.emp_id);
-            apex_json.write('employee_name',       nvl(a.employee_name, a.emp_id));
+            apex_json.write('emp_code',            nvl(a.emp_code, to_char(a.emp_id)));
+            apex_json.write('employee_name',       nvl(a.employee_name, nvl(a.emp_code, to_char(a.emp_id))));
             apex_json.write('designation_name',    a.designation_name);
             apex_json.write('email',               a.email);
             apex_json.write('emp_active_yn',       a.emp_active_yn);
@@ -525,6 +564,8 @@ create or replace package body pkg_df_role_api as
                                                         else to_char(a.effective_to, 'DD-Mon-YYYY') end);
             apex_json.write('active_yn',           a.active_yn);
             apex_json.write('effective_status',    a.effective_status);
+            apex_json.write('tx_usage_count',      a.tx_usage_count);
+            apex_json.write('can_delete_yn',       a.can_delete_yn);
             apex_json.write('created_by',          a.created_by);
             apex_json.write('created_at',          to_char(a.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -541,49 +582,41 @@ create or replace package body pkg_df_role_api as
         apex_json.open_array('employees');
         if l_q is not null and length(l_q) >= 1 then
             for e in (
-                select emp_code, employee_name, designation_name, department_name, email,
-                       company_id, company_code, unit_id, unit_code,
-                       location_id, location_code, department_id
-                  from (
-                        select upper(emp.emp_id) emp_code,
-                               trim(emp.f_name || ' ' || emp.l_name) employee_name,
-                               trim(des.designation) designation_name,
-                               trim(dep.dept_name) department_name,
-                               emp.email,
-                               emp.com_id company_id,
-                               trim(co.code) company_code,
-                               emp.branch_id unit_id,
-                               trim(br.code) unit_code,
-                               emp.loc_id location_id,
-                               trim(loc.code) location_code,
-                               emp.dept_id department_id,
-                               row_number() over (
-                                   partition by upper(emp.emp_id)
-                                   order by emp.upd_date desc nulls last, emp.id desc
-                               ) rn
-                          from employees emp
-                          left join designations des on des.id = emp.desig_id
-                          left join departments dep on dep.id = emp.dept_id
-                          left join company co on co.id = emp.com_id
-                          left join branch_depo br on br.id = emp.branch_id
-                          left join branch_depo loc on loc.id = emp.loc_id
-                         where nvl(emp.status, 0) = 1
-                           and emp.emp_id is not null
-                           and (upper(emp.emp_id) like '%' || l_q || '%'
-                             or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
-                             or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
-                             or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
-                             or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
-                       )
-                 where rn = 1
-                 order by case when emp_code like l_q || '%' then 0 else 1 end,
-                          employee_name,
-                          emp_code
+                select emp.id employee_id,
+                       upper(emp.emp_id) emp_code,
+                       trim(emp.f_name || ' ' || emp.l_name) employee_name,
+                       trim(des.designation) designation_name,
+                       trim(dep.dept_name) department_name,
+                       emp.email,
+                       emp.com_id company_id,
+                       trim(co.code) company_code,
+                       emp.branch_id unit_id,
+                       trim(br.code) unit_code,
+                       emp.loc_id location_id,
+                       trim(loc.code) location_code,
+                       emp.dept_id department_id
+                  from employees emp
+                  left join designations des on des.id = emp.desig_id
+                  left join departments dep on dep.id = emp.dept_id
+                  left join company co on co.id = emp.com_id
+                  left join branch_depo br on br.id = emp.branch_id
+                  left join branch_depo loc on loc.id = emp.loc_id
+                 where nvl(emp.status, 0) = 1
+                   and (to_char(emp.id) = l_q
+                     or upper(emp.emp_id) like '%' || l_q || '%'
+                     or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
+                     or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
+                     or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
+                     or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
+                 order by case when upper(emp.emp_id) like l_q || '%' or to_char(emp.id) = l_q then 0 else 1 end,
+                          trim(emp.f_name || ' ' || emp.l_name),
+                          emp.id
                  fetch first 25 rows only
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',             e.emp_code);
-                apex_json.write('name',             nvl(e.employee_name, e.emp_code));
+                apex_json.write('id',               e.employee_id);
+                apex_json.write('code',             nvl(e.emp_code, to_char(e.employee_id)));
+                apex_json.write('name',             nvl(e.employee_name, nvl(e.emp_code, to_char(e.employee_id))));
                 apex_json.write('designation_name', e.designation_name);
                 apex_json.write('department_name',  e.department_name);
                 apex_json.write('email',            e.email);
@@ -792,6 +825,82 @@ create or replace package body pkg_df_role_api as
     end toggle_role_active;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Role (Only When Non-System and Zero References/Routes)
+    -- -------------------------------------------------------------------------
+    procedure delete_role(
+        p_role_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_role      df_role%rowtype;
+        l_cnt       number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_df_del_role;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete workflow roles');
+        l_started := true;
+
+        begin
+            select *
+              into l_role
+              from df_role
+             where role_id = p_role_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20615, 'Role not found: ' || p_role_id);
+        end;
+
+        if upper(l_role.role_code) in ('DEPT_HEAD', 'CONCERNED_ED') then
+            raise_application_error(-20635,
+                'System role "' || l_role.role_code || '" cannot be deleted.');
+        end if;
+
+        select count(*) into l_cnt from df_document_route where assigned_role_id = p_role_id;
+        if l_cnt > 0 then
+            raise_application_error(-20636,
+                'Cannot delete role "' || l_role.role_code || '" because ' || l_cnt ||
+                ' document route transaction(s) reference it. Deactivate it instead.');
+        end if;
+
+        select count(*) into l_cnt from df_role_assignment where role_id = p_role_id;
+        if l_cnt > 0 then
+            raise_application_error(-20637,
+                'Cannot delete role "' || l_role.role_code || '" because ' || l_cnt ||
+                ' role assignment(s) exist. Delete unused assignments first.');
+        end if;
+
+        select count(*) into l_cnt from df_delegation where role_id = p_role_id;
+        if l_cnt > 0 then
+            raise_application_error(-20638,
+                'Cannot delete role "' || l_role.role_code || '" because ' || l_cnt ||
+                ' delegation(s) reference it.');
+        end if;
+
+        select (select count(*) from df_workflow_step
+                 where actor_type = 'ROLE' and upper(actor_id) = upper(l_role.role_code)) +
+               (select count(*) from df_approval_rule_step
+                 where actor_type = 'ROLE' and upper(actor_id) = upper(l_role.role_code))
+          into l_cnt
+          from dual;
+        if l_cnt > 0 then
+            raise_application_error(-20639,
+                'Cannot delete role "' || l_role.role_code || '" because ' || l_cnt ||
+                ' workflow or approval policy step(s) reference it.');
+        end if;
+
+        delete from df_role where role_id = p_role_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_role;
+            raise;
+    end delete_role;
+
+    -- -------------------------------------------------------------------------
     -- Transactional Save: Role Assignment (DF_ROLE_ASSIGNMENT)
     -- -------------------------------------------------------------------------
     procedure save_role_assignment_json(
@@ -801,7 +910,8 @@ create or replace package body pkg_df_role_api as
         l_obj            json_object_t;
         l_asg_id         number;
         l_role_id        number;
-        l_emp_id         varchar2(30);
+        l_emp_raw        varchar2(60);
+        l_emp_id         number;
         l_company_id     number;
         l_company_code   varchar2(30);
         l_unit_id        number;
@@ -826,7 +936,24 @@ create or replace package body pkg_df_role_api as
         l_obj           := json_object_t.parse(p_payload);
         l_asg_id        := json_num(l_obj, 'assignment_id', 'Assignment ID');
         l_role_id       := json_num(l_obj, 'role_id', 'Role');
-        l_emp_id        := upper(substr(json_str(l_obj, 'emp_id'), 1, 30));
+        l_emp_raw       := trim(json_str(l_obj, 'emp_id'));
+        if l_emp_raw is not null then
+            if regexp_like(l_emp_raw, '^\d+$') then
+                l_emp_id := to_number(l_emp_raw);
+            else
+                begin
+                    select e.id into l_emp_id
+                      from employees e
+                     where upper(e.emp_id) = upper(l_emp_raw)
+                       and nvl(e.status, 0) = 1
+                       and rownum = 1;
+                exception
+                    when no_data_found then
+                        raise_application_error(-20627,
+                            'Employee "' || upper(l_emp_raw) || '" was not found as an active row in EMPLOYEES.');
+                end;
+            end if;
+        end if;
         l_company_id    := json_num(l_obj, 'company_id', 'Company');
         l_company_code  := substr(json_str(l_obj, 'company_code'), 1, 30);
         l_unit_id       := json_num(l_obj, 'unit_id', 'Unit');
@@ -985,6 +1112,162 @@ create or replace package body pkg_df_role_api as
             rollback to sp_df_toggle_role_asg;
             raise;
     end toggle_assignment_active;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Role Assignment (Only When No Route Transactions Used It)
+    -- -------------------------------------------------------------------------
+    procedure delete_role_assignment(
+        p_assignment_id in number,
+        p_emp_id        in number default null
+    ) is
+        l_ra      df_role_assignment%rowtype;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_df_del_role_asg;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete role assignments');
+        l_started := true;
+
+        begin
+            select *
+              into l_ra
+              from df_role_assignment
+             where assignment_id = p_assignment_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20630, 'Role assignment not found: ' || p_assignment_id);
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+          join df_document d on d.document_id = dr.document_id
+          left join employees ce on ce.id = d.creator_emp_id
+         where dr.assigned_role_id = l_ra.role_id
+           and (dr.assigned_emp_id = l_ra.emp_id or dr.delegated_from_emp_id = l_ra.emp_id)
+           and (l_ra.company_id is null or l_ra.company_id = nvl(d.company_id, ce.com_id))
+           and (l_ra.unit_id is null or l_ra.unit_id = nvl(d.unit_id, ce.branch_id))
+           and (l_ra.location_id is null or l_ra.location_id = nvl(d.location_id, ce.loc_id))
+           and (l_ra.department_id is null or l_ra.department_id = d.department_id or l_ra.department_id = ce.dept_id);
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20640,
+                'Cannot delete role assignment because ' || l_tx_cnt ||
+                ' document route transaction(s) have already used this assignment. Deactivate or end-date it instead.');
+        end if;
+
+        delete from df_role_assignment where assignment_id = p_assignment_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_role_asg;
+            raise;
+    end delete_role_assignment;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Delegation (Only When No Route Used This Delegation)
+    -- -------------------------------------------------------------------------
+    procedure delete_delegation(
+        p_delegation_id in number,
+        p_emp_id        in number default null
+    ) is
+        l_dl      df_delegation%rowtype;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_df_del_delegation;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete delegations');
+        l_started := true;
+
+        begin
+            select *
+              into l_dl
+              from df_delegation
+             where delegation_id = p_delegation_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20641, 'Delegation not found: ' || p_delegation_id);
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+         where dr.delegated_from_emp_id = l_dl.from_emp_id
+           and dr.assigned_emp_id = l_dl.to_emp_id
+           and (l_dl.role_id is null or dr.assigned_role_id = l_dl.role_id);
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20642,
+                'Cannot delete delegation because ' || l_tx_cnt ||
+                ' document route transaction(s) were delegated through it. Deactivate it instead.');
+        end if;
+
+        delete from df_delegation where delegation_id = p_delegation_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_delegation;
+            raise;
+    end delete_delegation;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete App User Alias (Only When No Document/History Used It)
+    -- -------------------------------------------------------------------------
+    procedure delete_app_user(
+        p_app_user_id in number,
+        p_emp_id      in number default null
+    ) is
+        l_au      df_app_user%rowtype;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_df_del_app_user;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete app user mappings');
+        l_started := true;
+
+        begin
+            select *
+              into l_au
+              from df_app_user
+             where app_user_id = p_app_user_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20643, 'App user mapping not found: ' || p_app_user_id);
+        end;
+
+        select (select count(*) from df_document where upper(created_by) = upper(l_au.app_username)) +
+               (select count(*) from df_action_history where upper(app_user) = upper(l_au.app_username))
+          into l_tx_cnt
+          from dual;
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20644,
+                'Cannot delete app user mapping "' || l_au.app_username || '" because ' || l_tx_cnt ||
+                ' document or history transaction(s) reference this username. Deactivate it instead.');
+        end if;
+
+        delete from df_app_user where app_user_id = p_app_user_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_app_user;
+            raise;
+    end delete_app_user;
 
 end pkg_df_role_api;
 /

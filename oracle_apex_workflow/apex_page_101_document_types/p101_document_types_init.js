@@ -11,8 +11,10 @@ DFDocumentTypesPage.init({
     list: "LIST_DOC_TYPES",
     saveType: "SAVE_DOC_TYPE",
     toggleType: "TOGGLE_DOC_TYPE_ACTIVE",
+    deleteType: "DELETE_DOC_TYPE",
     saveFormat: "SAVE_NUMBER_FORMAT",
     toggleFormat: "TOGGLE_NUMBER_FORMAT_ACTIVE",
+    deleteFormat: "DELETE_NUMBER_FORMAT",
     provisionDefault: "PROVISION_DEFAULT_FORMAT"
   }
 });

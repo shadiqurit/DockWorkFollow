@@ -82,6 +82,21 @@ select r.rule_id,
        (select count(*)
           from df_approval_rule_step s
          where s.rule_id = r.rule_id) total_step_count,
+       (select count(*)
+          from df_document_route dr
+          join df_approval_rule_step s on s.rule_step_id = dr.source_id
+         where dr.source_type = 'APPROVAL_RULE'
+           and s.rule_id = r.rule_id) tx_usage_count,
+       case
+           when exists (
+               select 1
+                 from df_document_route dr
+                 join df_approval_rule_step s on s.rule_step_id = dr.source_id
+                where dr.source_type = 'APPROVAL_RULE'
+                  and s.rule_id = r.rule_id
+           ) then 'N'
+           else 'Y'
+       end can_delete_yn,
        r.created_by,
        r.created_at
   from df_approval_rule r
@@ -115,6 +130,16 @@ create or replace package pkg_df_approval_rule_api authid definer as
     procedure clone_rule(
         p_source_rule_id in  number,
         p_new_rule_id    out number
+    );
+
+    procedure delete_rule(
+        p_rule_id in number,
+        p_emp_id  in number default null
+    );
+
+    procedure delete_rule_step(
+        p_rule_step_id in number,
+        p_emp_id       in number default null
     );
 
     procedure save_policy_json(
@@ -217,22 +242,31 @@ create or replace package body pkg_df_approval_rule_api as
 
     function fmt_actor_label(p_actor_type in varchar2, p_actor_id in varchar2) return varchar2 is
         l_label varchar2(300);
+        l_raw   varchar2(60) := trim(p_actor_id);
     begin
         case p_actor_type
             when 'EMPLOYEE' then
                 begin
-                    select lbl into l_label
-                      from (
-                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
-                              from employees e
-                             where upper(e.emp_id) = upper(p_actor_id)
-                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                                      e.upd_date desc nulls last, e.id desc
-                           )
-                     where rownum = 1;
+                    if regexp_like(l_raw, '^\d+$') then
+                        select trim(e.f_name || ' ' || e.l_name) ||
+                               case when e.emp_id is not null then ' (' || upper(e.emp_id) || ')' end
+                          into l_label
+                          from employees e
+                         where e.id = to_number(l_raw);
+                    else
+                        select lbl into l_label
+                          from (
+                                select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                                  from employees e
+                                 where upper(e.emp_id) = upper(l_raw)
+                                 order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                          e.upd_date desc nulls last, e.id desc
+                               )
+                         where rownum = 1;
+                    end if;
                 exception
                     when no_data_found then
-                        l_label := nvl(p_actor_id, 'Unassigned Employee');
+                        l_label := nvl(l_raw, 'Unassigned Employee');
                 end;
             when 'ROLE' then
                 begin
@@ -437,15 +471,33 @@ create or replace package body pkg_df_approval_rule_api as
 
         apex_json.initialize_clob_output;
         apex_json.open_object;
-        apex_json.write('list_url',      l_list_url);
-        apex_json.write('workflows_url', apex_page.get_url(p_page => 109));
-        apex_json.write('steps_url',     apex_page.get_url(p_page => 111));
-        apex_json.write('preview_url',   apex_page.get_url(p_page => 113));
-        apex_json.write('is_edit',       l_is_edit);
+        apex_json.write('list_url',       l_list_url);
+        apex_json.write('workflows_url',  apex_page.get_url(p_page => 109));
+        apex_json.write('steps_url',      apex_page.get_url(p_page => 111));
+        apex_json.write('preview_url',    apex_page.get_url(p_page => 113));
+        apex_json.write('is_edit',        l_is_edit);
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
 
         -- Current Rule
         apex_json.open_object('rule');
         apex_json.write('rule_id', l_rule.rule_id);
+        if l_is_edit then
+            declare
+                l_rule_tx number := 0;
+            begin
+                select count(*)
+                  into l_rule_tx
+                  from df_document_route dr
+                  join df_approval_rule_step s on s.rule_step_id = dr.source_id
+                 where dr.source_type = 'APPROVAL_RULE'
+                   and s.rule_id = l_rule.rule_id;
+                apex_json.write('tx_usage_count', l_rule_tx);
+                apex_json.write('can_delete_yn', case when l_rule_tx = 0 then 'Y' else 'N' end);
+            end;
+        else
+            apex_json.write('tx_usage_count', 0);
+            apex_json.write('can_delete_yn', 'N');
+        end if;
         apex_json.write('type_id', l_type_id);
         apex_json.write('workflow_id', l_rule.workflow_id);
         apex_json.write('rule_name', l_rule.rule_name);
@@ -536,34 +588,38 @@ create or replace package body pkg_df_approval_rule_api as
         -- Initial Employees (referenced + first 60 active directly from EMPLOYEES; live search handles larger sets)
         apex_json.open_array('employees');
         for emp in (
-            select employee_code,
+            select employee_id,
+                   max(employee_code) employee_code,
                    max(employee_name) emp_name,
                    min(ord) sort_ord
               from (
-                    select upper(e.emp_id) employee_code,
+                    select e.id employee_id,
+                           upper(e.emp_id) employee_code,
                            trim(e.f_name || ' ' || e.l_name) employee_name,
                            0 ord
                       from employees e
-                     where upper(e.emp_id) in (
-                           select upper(actor_id)
+                     where e.id in (
+                           select actor_emp_id
                              from df_approval_rule_step
                             where rule_id = l_rule.rule_id
                               and actor_type = 'EMPLOYEE'
+                              and actor_emp_id is not null
                      )
                     union all
-                    select upper(e.emp_id) employee_code,
+                    select e.id employee_id,
+                           upper(e.emp_id) employee_code,
                            trim(e.f_name || ' ' || e.l_name) employee_name,
                            1 ord
                       from employees e
                      where nvl(e.status, 0) = 1
-                       and e.emp_id is not null
                        and rownum <= 60
                    )
-             group by employee_code
+             group by employee_id
              order by sort_ord, emp_name
         ) loop
             apex_json.open_object;
-            apex_json.write('code', emp.employee_code);
+            apex_json.write('id',   emp.employee_id);
+            apex_json.write('code', nvl(emp.employee_code, to_char(emp.employee_id)));
             apex_json.write('name', emp.emp_name);
             apex_json.close_object;
         end loop;
@@ -734,11 +790,11 @@ create or replace package body pkg_df_approval_rule_api as
         ) returning rule_id into p_new_rule_id;
 
         insert into df_approval_rule_step (
-            rule_id, step_no, step_name, actor_type, actor_id,
+            rule_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
             action_required, approval_limit,
             can_review_yn, can_return_yn, can_reject_yn, active_yn
         )
-        select p_new_rule_id, step_no, step_name, actor_type, actor_id,
+        select p_new_rule_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
                action_required, approval_limit,
                can_review_yn, can_return_yn, can_reject_yn, active_yn
           from df_approval_rule_step
@@ -748,6 +804,108 @@ create or replace package body pkg_df_approval_rule_api as
             rollback to sp_clone_rule;
             raise;
     end clone_rule;
+
+    procedure delete_rule(
+        p_rule_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_name    df_approval_rule.rule_name%type;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_delete_rule;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete approval policies');
+        l_started := true;
+
+        if p_rule_id is null then
+            raise_application_error(-20124, 'Approval policy ID is required.');
+        end if;
+
+        begin
+            select rule_name
+              into l_name
+              from df_approval_rule
+             where rule_id = p_rule_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20121, 'Approval policy not found.');
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+          join df_approval_rule_step s on s.rule_step_id = dr.source_id
+         where dr.source_type = 'APPROVAL_RULE'
+           and s.rule_id = p_rule_id;
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20125,
+                'Cannot delete approval policy "' || l_name || '" because ' || l_tx_cnt ||
+                ' document route transaction(s) reference its steps. Deactivate it instead.');
+        end if;
+
+        delete from df_approval_rule_step where rule_id = p_rule_id;
+        delete from df_approval_rule where rule_id = p_rule_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_rule;
+            raise;
+    end delete_rule;
+
+    procedure delete_rule_step(
+        p_rule_step_id in number,
+        p_emp_id       in number default null
+    ) is
+        l_rule_id   number;
+        l_step_name df_approval_rule_step.step_name%type;
+        l_tx_cnt    number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_delete_rule_step;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete approval policy steps');
+        l_started := true;
+
+        begin
+            select rule_id, step_name
+              into l_rule_id, l_step_name
+              from df_approval_rule_step
+             where rule_step_id = p_rule_step_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20126, 'Approval policy step not found.');
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+         where dr.source_type = 'APPROVAL_RULE'
+           and dr.source_id = p_rule_step_id;
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20127,
+                'Cannot delete approval step "' || l_step_name || '" because ' || l_tx_cnt ||
+                ' document route transaction(s) reference it. Set it Inactive instead.');
+        end if;
+
+        delete from df_approval_rule_step where rule_step_id = p_rule_step_id;
+        validate_policy_and_ladder(l_rule_id);
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_rule_step;
+            raise;
+    end delete_rule_step;
 
     procedure save_policy_json(
         p_payload in  clob,
@@ -786,6 +944,7 @@ create or replace package body pkg_df_approval_rule_api as
         l_step_name   varchar2(150);
         l_actor_type  varchar2(30);
         l_actor_id    varchar2(60);
+        l_actor_emp_id number;
         l_action_req  varchar2(20);
         l_limit       number;
         l_can_rev     varchar2(1);
@@ -906,8 +1065,19 @@ create or replace package body pkg_df_approval_rule_api as
                 end if;
             end loop;
 
-            for old_s in (select rule_step_id from df_approval_rule_step where rule_id = l_rule_id) loop
+            for old_s in (select rule_step_id, step_name from df_approval_rule_step where rule_id = l_rule_id) loop
                 if not l_keep_ids.exists(to_char(old_s.rule_step_id)) then
+                    pkg_df_security.assert_super_admin(p_action => 'delete saved approval policy steps');
+                    select count(*)
+                      into l_cnt
+                      from df_document_route dr
+                     where dr.source_type = 'APPROVAL_RULE'
+                       and dr.source_id = old_s.rule_step_id;
+                    if l_cnt > 0 then
+                        raise_application_error(-20127,
+                            'Cannot delete approval step "' || old_s.step_name || '" because ' || l_cnt ||
+                            ' document route transaction(s) reference it. Uncheck Active instead.');
+                    end if;
                     delete from df_approval_rule_step where rule_step_id = old_s.rule_step_id;
                 end if;
             end loop;
@@ -947,6 +1117,7 @@ create or replace package body pkg_df_approval_rule_api as
                     raise_application_error(-20139, 'Approval Ceiling on Step #' || l_step_no || ' cannot be negative.');
                 end if;
 
+                l_actor_emp_id := null;
                 if l_actor_type = 'ROLE' then
                     if l_actor_id is null then
                         raise_application_error(-20140, 'Step #' || l_step_no || ' (ROLE) requires selecting a Role.');
@@ -956,18 +1127,37 @@ create or replace package body pkg_df_approval_rule_api as
                         raise_application_error(-20141, 'Role "' || l_actor_id || '" on Step #' || l_step_no || ' does not exist.');
                     end if;
                 elsif l_actor_type = 'EMPLOYEE' then
-                    if l_actor_id is null then
-                        raise_application_error(-20142, 'Step #' || l_step_no || ' (EMPLOYEE) requires selecting an Employee.');
+                    l_actor_emp_id := json_num(l_step_obj, 'actor_emp_id', 'Employee ID');
+                    if l_actor_emp_id is null and l_actor_id is not null then
+                        if regexp_like(l_actor_id, '^\d+$') then
+                            l_actor_emp_id := to_number(l_actor_id);
+                        else
+                            begin
+                                select e.id into l_actor_emp_id
+                                  from employees e
+                                 where upper(e.emp_id) = upper(l_actor_id)
+                                   and nvl(e.status, 0) = 1
+                                   and rownum = 1;
+                            exception
+                                when no_data_found then
+                                    l_actor_emp_id := null;
+                            end;
+                        end if;
+                    end if;
+                    if l_actor_emp_id is null then
+                        raise_application_error(-20142, 'Step #' || l_step_no || ' (EMPLOYEE) requires selecting an active Employee.');
                     end if;
                     select count(*) into l_cnt
                       from employees e
-                     where upper(e.emp_id) = l_actor_id
+                     where e.id = l_actor_emp_id
                        and nvl(e.status, 0) = 1;
                     if l_cnt = 0 then
-                        raise_application_error(-20143, 'Employee "' || l_actor_id || '" on Step #' || l_step_no || ' is missing or inactive.');
+                        raise_application_error(-20143, 'Employee ID "' || l_actor_emp_id || '" on Step #' || l_step_no || ' is missing or inactive.');
                     end if;
+                    l_actor_id := to_char(l_actor_emp_id);
                 else
                     l_actor_id := null;
+                    l_actor_emp_id := null;
                 end if;
 
                 if l_step_id is not null then
@@ -976,6 +1166,7 @@ create or replace package body pkg_df_approval_rule_api as
                            step_name       = l_step_name,
                            actor_type      = l_actor_type,
                            actor_id        = l_actor_id,
+                           actor_emp_id    = l_actor_emp_id,
                            action_required = l_action_req,
                            approval_limit  = l_limit,
                            can_review_yn   = l_can_rev,
@@ -987,22 +1178,22 @@ create or replace package body pkg_df_approval_rule_api as
 
                     if sql%rowcount = 0 then
                         insert into df_approval_rule_step (
-                            rule_id, step_no, step_name, actor_type, actor_id,
+                            rule_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
                             action_required, approval_limit,
                             can_review_yn, can_return_yn, can_reject_yn, active_yn
                         ) values (
-                            l_rule_id, l_step_no, l_step_name, l_actor_type, l_actor_id,
+                            l_rule_id, l_step_no, l_step_name, l_actor_type, l_actor_id, l_actor_emp_id,
                             l_action_req, l_limit,
                             l_can_rev, l_can_ret, l_can_rej, l_step_act
                         );
                     end if;
                 else
                     insert into df_approval_rule_step (
-                        rule_id, step_no, step_name, actor_type, actor_id,
+                        rule_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
                         action_required, approval_limit,
                         can_review_yn, can_return_yn, can_reject_yn, active_yn
                     ) values (
-                        l_rule_id, l_step_no, l_step_name, l_actor_type, l_actor_id,
+                        l_rule_id, l_step_no, l_step_name, l_actor_type, l_actor_id, l_actor_emp_id,
                         l_action_req, l_limit,
                         l_can_rev, l_can_ret, l_can_rej, l_step_act
                     );
@@ -1026,28 +1217,37 @@ create or replace package body pkg_df_approval_rule_api as
     -- JSON Array Writers (used by both bootstrap and AJAX callbacks)
     -- -------------------------------------------------------------------------
     procedure write_steps_json(p_rule_id in number) is
+        l_eff_actor varchar2(60);
     begin
         for s in (
-            select rule_step_id, step_no, step_name, actor_type, actor_id,
+            select rule_step_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
                    action_required, approval_limit,
-                   can_review_yn, can_return_yn, can_reject_yn, active_yn
-              from df_approval_rule_step
+                   can_review_yn, can_return_yn, can_reject_yn, active_yn,
+                   (select count(*)
+                      from df_document_route dr
+                     where dr.source_type = 'APPROVAL_RULE'
+                       and dr.source_id = rs.rule_step_id) tx_usage_count
+              from df_approval_rule_step rs
              where rule_id = p_rule_id
              order by step_no
         ) loop
+            l_eff_actor := case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end;
             apex_json.open_object;
             apex_json.write('rule_step_id', s.rule_step_id);
             apex_json.write('step_no', s.step_no);
             apex_json.write('step_name', s.step_name);
             apex_json.write('actor_type', s.actor_type);
-            apex_json.write('actor_id', s.actor_id);
-            apex_json.write('actor_label', fmt_actor_label(s.actor_type, s.actor_id));
+            apex_json.write('actor_id', l_eff_actor);
+            apex_json.write('actor_emp_id', s.actor_emp_id);
+            apex_json.write('actor_label', fmt_actor_label(s.actor_type, l_eff_actor));
             apex_json.write('action_required', s.action_required);
             apex_json.write('approval_limit', s.approval_limit);
             apex_json.write('can_review_yn', s.can_review_yn);
             apex_json.write('can_return_yn', s.can_return_yn);
             apex_json.write('can_reject_yn', s.can_reject_yn);
             apex_json.write('active_yn', s.active_yn);
+            apex_json.write('tx_usage_count', s.tx_usage_count);
+            apex_json.write('can_delete_yn', case when s.tx_usage_count = 0 then 'Y' else 'N' end);
             apex_json.close_object;
         end loop;
     end write_steps_json;
@@ -1056,51 +1256,48 @@ create or replace package body pkg_df_approval_rule_api as
         l_q varchar2(200) := upper(trim(p_query));
     begin
         for e in (
-            select emp_code, employee_name, designation_name
-              from (
-                    select upper(emp.emp_id) emp_code,
-                           trim(emp.f_name || ' ' || emp.l_name) employee_name,
-                           trim(des.designation) designation_name,
-                           row_number() over (
-                               partition by upper(emp.emp_id)
-                               order by emp.upd_date desc nulls last, emp.id desc
-                           ) rn
-                      from employees emp
-                      left join designations des on des.id = emp.desig_id
-                     where nvl(emp.status, 0) = 1
-                       and emp.emp_id is not null
-                       and (l_q is null
-                            or upper(emp.emp_id) like '%' || l_q || '%'
-                            or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
-                            or upper(nvl(des.designation, ' ')) like '%' || l_q || '%')
-                   )
-             where rn = 1
-             order by case when emp_code like l_q || '%' then 0 else 1 end,
-                      employee_name
+            select emp.id employee_id,
+                   upper(emp.emp_id) emp_code,
+                   trim(emp.f_name || ' ' || emp.l_name) employee_name,
+                   trim(des.designation) designation_name
+              from employees emp
+              left join designations des on des.id = emp.desig_id
+             where nvl(emp.status, 0) = 1
+               and (l_q is null
+                    or to_char(emp.id) = l_q
+                    or upper(emp.emp_id) like '%' || l_q || '%'
+                    or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
+                    or upper(nvl(des.designation, ' ')) like '%' || l_q || '%')
+             order by case when upper(emp.emp_id) like l_q || '%' then 0 else 1 end,
+                      trim(emp.f_name || ' ' || emp.l_name),
+                      emp.id
              fetch first 30 rows only
         ) loop
             apex_json.open_object;
-            apex_json.write('code', e.emp_code);
+            apex_json.write('id',   e.employee_id);
+            apex_json.write('code', nvl(e.emp_code, to_char(e.employee_id)));
             apex_json.write('name', e.employee_name || case when e.designation_name is not null then ' - ' || e.designation_name end);
             apex_json.close_object;
         end loop;
     end write_employee_search_json;
 
     procedure write_workflow_context_json(p_workflow_id in number) is
+        l_eff_actor varchar2(60);
     begin
         for ws in (
-            select step_no, step_name, step_type, actor_type, actor_id, action_required
+            select step_no, step_name, step_type, actor_type, actor_id, actor_emp_id, action_required
               from df_workflow_step
              where workflow_id = p_workflow_id
                and active_yn = 'Y'
              order by step_no
         ) loop
+            l_eff_actor := case when ws.actor_type = 'EMPLOYEE' then coalesce(to_char(ws.actor_emp_id), ws.actor_id) else ws.actor_id end;
             apex_json.open_object;
             apex_json.write('step_no', ws.step_no);
             apex_json.write('step_name', ws.step_name);
             apex_json.write('step_type', ws.step_type);
             apex_json.write('actor_type', ws.actor_type);
-            apex_json.write('actor_label', fmt_actor_label(ws.actor_type, ws.actor_id));
+            apex_json.write('actor_label', fmt_actor_label(ws.actor_type, l_eff_actor));
             apex_json.write('action_required', ws.action_required);
             apex_json.close_object;
         end loop;

@@ -1,6 +1,7 @@
 -- =============================================================================
 -- Page 104 - Roles Master AJAX Callbacks (Processing -> Ajax Callback)
--- Apply Authorization Scheme: WORKFLOW_ADMIN on all three callbacks.
+-- Apply Authorization Scheme: WORKFLOW_ADMIN on all four callbacks.
+-- Note: DELETE_ROLE enforces Super Admin ONLY (EMPLOYEES.USER_GRP = 1).
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
@@ -90,6 +91,29 @@ begin
     apex_json.write('role_id', l_role_id);
     apex_json.write('active_yn', l_target);
     apex_json.write('message', case when l_target = 'Y' then 'Role activated.' else 'Role deactivated.' end);
+    pkg_df_role_api.write_roles_data_json;
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 4. Ajax Callback Name: DELETE_ROLE (Super Admin Only, No Usage/Transactions)
+-- -----------------------------------------------------------------------------
+declare
+    l_role_id number := to_number(apex_application.g_x01);
+begin
+    pkg_df_role_api.delete_role(p_role_id => l_role_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('role_id', l_role_id);
+    apex_json.write('message', 'Role deleted permanently.');
     pkg_df_role_api.write_roles_data_json;
     apex_json.close_object;
 exception

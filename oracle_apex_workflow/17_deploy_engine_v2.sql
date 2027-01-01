@@ -2,6 +2,7 @@
 -- ONE-CLICK ALL-IN-ONE ENGINE DEPLOYMENT / UPGRADE SCRIPT (v2)
 -- Target: Oracle Database 19c / Oracle APEX 21.2 SQL Workshop (SQL Scripts)
 -- Safe, idempotent, rerunnable, zero literal ampersands, zero SQL*Plus commands,
+-- upgrades all DF_* employee references to NUMBER + FK -> EMPLOYEES(ID),
 -- auto-syncs all 22 DF_*_SEQ sequences past MAX(PK), non-destructive seed.
 -- =============================================================================
 
@@ -16,15 +17,11 @@
 --   1. Company + Location scoped independent serial numbering on DF_NUMBER_FORMAT
 --   2. Route versioning (ROUTE_VERSION_NO) on DF_DOCUMENT_ROUTE for safe
 --      route rebuild on creator resubmission without deleting old routes
---
--- After running this script, re-run:
---   03_core_packages.sql
---   04_document_rule_packages.sql
---   05_workflow_package.sql
---   06_review_distribution_packages.sql
---   07_apex_views.sql
---   08_seed_configuration.sql
---   12_validate_install.sql
+--   3. Converts all DF_* employee columns from VARCHAR2(30) business codes to
+--      NUMBER referencing EMPLOYEES(ID), preserves existing rows by resolving
+--      EMPLOYEES.EMP_ID -> EMPLOYEES.ID, adds ACTOR_EMP_ID on step tables,
+--      and adds all 17 FOREIGN KEY (...) REFERENCES EMPLOYEES(ID) constraints.
+--   4. Synchronizes all 22 DF_*_SEQ sequences above current table MAX(PK).
 -- =============================================================================
 
 declare
@@ -38,6 +35,18 @@ declare
          where table_name = upper(p_table)
            and column_name = upper(p_col);
         return l_n > 0;
+    end;
+
+    function col_type(p_table varchar2, p_col varchar2) return varchar2 is
+        l_dt varchar2(30);
+    begin
+        select data_type into l_dt
+          from user_tab_columns
+         where table_name = upper(p_table)
+           and column_name = upper(p_col);
+        return l_dt;
+    exception
+        when no_data_found then return null;
     end;
 
     function constraint_exists(p_table varchar2, p_name varchar2) return boolean is
@@ -57,6 +66,157 @@ declare
           from user_indexes
          where index_name = upper(p_name);
         return l_n > 0;
+    end;
+
+    procedure set_trigger_state(p_trigger varchar2, p_enable boolean) is
+        l_n number;
+    begin
+        select count(*) into l_n
+          from user_triggers
+         where trigger_name = upper(p_trigger);
+        if l_n > 0 then
+            execute immediate 'alter trigger ' || p_trigger ||
+                case when p_enable then ' enable' else ' disable' end;
+        end if;
+    exception
+        when others then null;
+    end;
+
+    procedure migrate_emp_col(
+        p_table    varchar2,
+        p_col      varchar2,
+        p_not_null boolean
+    ) is
+        l_dt        varchar2(30);
+        l_tmp       varchar2(30);
+        l_unmatched number;
+    begin
+        l_dt := col_type(p_table, p_col);
+        if l_dt is null or l_dt = 'NUMBER' then
+            return;
+        end if;
+
+        l_tmp := substr(upper(p_col), 1, 24) || '__ID';
+        if col_exists(p_table, l_tmp) then
+            execute immediate 'alter table ' || p_table || ' drop column ' || l_tmp;
+        end if;
+
+        execute immediate 'alter table ' || p_table || ' add (' || l_tmp || ' number)';
+
+        execute immediate
+            'update ' || p_table || ' t ' ||
+            '   set ' || l_tmp || ' = ( ' ||
+            '       select id from ( ' ||
+            '           select e.id ' ||
+            '             from employees e ' ||
+            '            where upper(trim(e.emp_id)) = upper(trim(t.' || p_col || ')) ' ||
+            '               or (regexp_like(trim(t.' || p_col || '), ''^\d+$'') and e.id = to_number(trim(t.' || p_col || '))) ' ||
+            '            order by case when upper(trim(e.emp_id)) = upper(trim(t.' || p_col || ')) then 0 else 1 end, ' ||
+            '                     case when nvl(e.status, 0) = 1 then 0 else 1 end, ' ||
+            '                     e.upd_date desc nulls last, e.id desc ' ||
+            '       ) where rownum = 1 ' ||
+            '   ) ' ||
+            ' where t.' || p_col || ' is not null';
+
+        execute immediate
+            'select count(*) from ' || p_table ||
+            ' where ' || p_col || ' is not null and ' || l_tmp || ' is null'
+            into l_unmatched;
+
+        if l_unmatched > 0 then
+            raise_application_error(-20950,
+                'Cannot migrate ' || p_table || '.' || p_col || ': ' || l_unmatched ||
+                ' row(s) could not be matched to EMPLOYEES.EMP_ID or EMPLOYEES.ID.');
+        end if;
+
+        -- Drop any constraints on this column (unique/check/fk) before dropping old VARCHAR2 column
+        for c in (
+            select distinct uc.constraint_name
+              from user_constraints uc
+              join user_cons_columns ucc
+                on ucc.constraint_name = uc.constraint_name
+               and ucc.table_name = uc.table_name
+             where uc.table_name = upper(p_table)
+               and ucc.column_name = upper(p_col)
+               and uc.constraint_type in ('C', 'U', 'R')
+        ) loop
+            begin
+                execute immediate 'alter table ' || p_table || ' drop constraint "' || c.constraint_name || '"';
+            exception
+                when others then null;
+            end;
+        end loop;
+
+        execute immediate 'alter table ' || p_table || ' drop column ' || p_col;
+        execute immediate 'alter table ' || p_table || ' rename column ' || l_tmp || ' to ' || p_col;
+
+        if p_not_null then
+            execute immediate 'alter table ' || p_table || ' modify (' || p_col || ' not null)';
+        end if;
+    end;
+
+    procedure ensure_emp_fk(p_table varchar2, p_col varchar2, p_fk_name varchar2) is
+    begin
+        if not constraint_exists(p_table, p_fk_name) then
+            execute immediate
+                'alter table ' || p_table || ' add constraint ' || p_fk_name ||
+                ' foreign key (' || p_col || ') references employees(id)';
+        end if;
+    end;
+
+    procedure migrate_step_actor_emp(p_table varchar2, p_ck_name varchar2) is
+        l_unmatched number;
+    begin
+        if not col_exists(p_table, 'ACTOR_EMP_ID') then
+            execute immediate 'alter table ' || p_table || ' add (actor_emp_id number)';
+        end if;
+
+        execute immediate
+            'update ' || p_table || ' s ' ||
+            '   set actor_emp_id = ( ' ||
+            '       select id from ( ' ||
+            '           select e.id ' ||
+            '             from employees e ' ||
+            '            where (regexp_like(trim(s.actor_id), ''^\d+$'') and e.id = to_number(trim(s.actor_id))) ' ||
+            '               or upper(trim(e.emp_id)) = upper(trim(s.actor_id)) ' ||
+            '            order by case when regexp_like(trim(s.actor_id), ''^\d+$'') and e.id = to_number(trim(s.actor_id)) then 0 else 1 end, ' ||
+            '                     case when nvl(e.status, 0) = 1 then 0 else 1 end, ' ||
+            '                     e.upd_date desc nulls last, e.id desc ' ||
+            '       ) where rownum = 1 ' ||
+            '   ) ' ||
+            ' where upper(s.actor_type) = ''EMPLOYEE'' ' ||
+            '   and s.actor_emp_id is null ' ||
+            '   and trim(s.actor_id) is not null';
+
+        execute immediate
+            'select count(*) from ' || p_table ||
+            ' where upper(actor_type) = ''EMPLOYEE'' and actor_emp_id is null'
+            into l_unmatched;
+
+        if l_unmatched > 0 then
+            raise_application_error(-20951,
+                'Cannot migrate ' || p_table || '.ACTOR_EMP_ID: ' || l_unmatched ||
+                ' EMPLOYEE step row(s) could not be matched to EMPLOYEES.ID.');
+        end if;
+
+        execute immediate
+            'update ' || p_table ||
+            '   set actor_id = to_char(actor_emp_id) ' ||
+            ' where upper(actor_type) = ''EMPLOYEE'' ' ||
+            '   and actor_emp_id is not null ' ||
+            '   and nvl(actor_id, ''~'') <> to_char(actor_emp_id)';
+
+        execute immediate
+            'update ' || p_table ||
+            '   set actor_emp_id = null ' ||
+            ' where upper(actor_type) <> ''EMPLOYEE'' ' ||
+            '   and actor_emp_id is not null';
+
+        if not constraint_exists(p_table, p_ck_name) then
+            execute immediate
+                'alter table ' || p_table || ' add constraint ' || p_ck_name ||
+                ' check ((actor_type = ''EMPLOYEE'' and actor_emp_id is not null) or (actor_type <> ''EMPLOYEE'' and actor_emp_id is null))';
+        end if;
     end;
 
     procedure sync_seq(p_seq varchar2, p_table varchar2, p_col varchar2) is
@@ -80,6 +240,18 @@ declare
             exception when others then null;
             end;
             raise;
+    end;
+
+    procedure restore_triggers is
+    begin
+        set_trigger_state('DF_ACTION_HISTORY_IMMUTABLE', true);
+        set_trigger_state('DF_DOCUMENT_BIU', true);
+        set_trigger_state('DF_APP_USER_EMPLOYEE_CK', true);
+        set_trigger_state('DF_ROLE_ASSIGNMENT_EMPLOYEE_CK', true);
+        set_trigger_state('DF_ITEM_EXPERT_EMPLOYEE_CK', true);
+        set_trigger_state('DF_DELEGATION_EMPLOYEE_CK', true);
+        set_trigger_state('DF_WORKFLOW_STEP_ACTOR_BIU', true);
+        set_trigger_state('DF_APPROVAL_RULE_STEP_ACTOR_BIU', true);
     end;
 begin
     -- 1. Upgrade DF_NUMBER_FORMAT for Company + Location separate serials
@@ -156,7 +328,96 @@ begin
             'create index df_document_route_i1 on df_document_route(document_id, route_version_no, step_no, status)';
     end if;
 
-    -- 3. Synchronize all DF_*_SEQ sequences above current table MAX(PK)
+    -- 3. Upgrade all DF_* employee columns to NUMBER referencing EMPLOYEES(ID)
+    set_trigger_state('DF_ACTION_HISTORY_IMMUTABLE', false);
+    set_trigger_state('DF_DOCUMENT_BIU', false);
+    set_trigger_state('DF_APP_USER_EMPLOYEE_CK', false);
+    set_trigger_state('DF_ROLE_ASSIGNMENT_EMPLOYEE_CK', false);
+    set_trigger_state('DF_ITEM_EXPERT_EMPLOYEE_CK', false);
+    set_trigger_state('DF_DELEGATION_EMPLOYEE_CK', false);
+    set_trigger_state('DF_WORKFLOW_STEP_ACTOR_BIU', false);
+    set_trigger_state('DF_APPROVAL_RULE_STEP_ACTOR_BIU', false);
+
+    migrate_emp_col('DF_APP_USER',       'EMP_ID',                  true);
+    migrate_emp_col('DF_ROLE_ASSIGNMENT','EMP_ID',                  true);
+    migrate_emp_col('DF_DELEGATION',     'FROM_EMP_ID',             true);
+    migrate_emp_col('DF_DELEGATION',     'TO_EMP_ID',               true);
+    migrate_emp_col('DF_ITEM_EXPERT',    'EMP_ID',                  true);
+    migrate_emp_col('DF_DOCUMENT',       'CREATOR_EMP_ID',          true);
+    migrate_emp_col('DF_DOCUMENT',       'CURRENT_ASSIGNEE_EMP_ID', false);
+    migrate_emp_col('DF_DOCUMENT_ROUTE', 'ASSIGNED_EMP_ID',         true);
+    migrate_emp_col('DF_DOCUMENT_ROUTE', 'DELEGATED_FROM_EMP_ID',   false);
+    migrate_emp_col('DF_TASK',           'ASSIGNED_TO_EMP_ID',      true);
+    migrate_emp_col('DF_TASK',           'ASSIGNED_BY_EMP_ID',      false);
+    migrate_emp_col('DF_ACTION_HISTORY', 'ACTION_BY_EMP_ID',        true);
+    migrate_emp_col('DF_ACTION_HISTORY', 'ACTION_TO_EMP_ID',        false);
+    migrate_emp_col('DF_DISTRIBUTION',   'RECIPIENT_EMP_ID',        false);
+    migrate_emp_col('DF_DISTRIBUTION',   'SENT_BY_EMP_ID',          true);
+
+    migrate_step_actor_emp('DF_WORKFLOW_STEP',      'DF_WORKFLOW_STEP_ACTOR_EMP_CK');
+    migrate_step_actor_emp('DF_APPROVAL_RULE_STEP', 'DF_APR_RULE_STEP_ACTOR_EMP_CK');
+
+    -- Restore table constraints that may have been dropped during VARCHAR2 -> NUMBER conversion
+    if not constraint_exists('DF_APP_USER', 'DF_APP_USER_U2') then
+        execute immediate 'alter table df_app_user add constraint df_app_user_u2 unique (emp_id)';
+    end if;
+    if not constraint_exists('DF_DELEGATION', 'DF_DELEGATION_SELF_CK') then
+        execute immediate 'alter table df_delegation add constraint df_delegation_self_ck check (from_emp_id <> to_emp_id)';
+    end if;
+    if not constraint_exists('DF_DISTRIBUTION', 'DF_DISTRIBUTION_RECIPIENT_CK') then
+        execute immediate q'[
+            alter table df_distribution add constraint df_distribution_recipient_ck check (
+                (recipient_type = 'EMPLOYEE' and recipient_emp_id is not null
+                 and recipient_dept_id is null and recipient_dept_code is null) or
+                (recipient_type = 'DEPARTMENT' and recipient_dept_id is not null and recipient_emp_id is null))
+        ]';
+    end if;
+
+    -- Restore / add employee indexes
+    if not index_exists('DF_ROLE_ASSIGNMENT_I2') then
+        execute immediate 'create index df_role_assignment_i2 on df_role_assignment(emp_id, active_yn)';
+    end if;
+    if not index_exists('DF_DELEGATION_I1') then
+        execute immediate 'create index df_delegation_i1 on df_delegation(from_emp_id, active_yn, start_date, end_date)';
+    end if;
+    if not index_exists('DF_ITEM_EXPERT_I2') then
+        execute immediate 'create index df_item_expert_i2 on df_item_expert(emp_id, active_yn)';
+    end if;
+    if not index_exists('DF_DOCUMENT_I1') then
+        execute immediate 'create index df_document_i1 on df_document(current_status, current_assignee_emp_id)';
+    end if;
+    if not index_exists('DF_DOCUMENT_I2') then
+        execute immediate 'create index df_document_i2 on df_document(creator_emp_id, created_at)';
+    end if;
+    if not index_exists('DF_TASK_I1') then
+        execute immediate 'create index df_task_i1 on df_task(assigned_to_emp_id, status, task_type)';
+    end if;
+    if not index_exists('DF_DISTRIBUTION_I1') then
+        execute immediate 'create index df_distribution_i1 on df_distribution(recipient_emp_id, delivery_status)';
+    end if;
+
+    -- Add all 17 FOREIGN KEY constraints referencing EMPLOYEES(ID)
+    ensure_emp_fk('DF_APP_USER',           'EMP_ID',                  'DF_APP_USER_FK1');
+    ensure_emp_fk('DF_ROLE_ASSIGNMENT',    'EMP_ID',                  'DF_ROLE_ASSIGNMENT_FK2');
+    ensure_emp_fk('DF_DELEGATION',         'FROM_EMP_ID',             'DF_DELEGATION_FK2');
+    ensure_emp_fk('DF_DELEGATION',         'TO_EMP_ID',               'DF_DELEGATION_FK3');
+    ensure_emp_fk('DF_ITEM_EXPERT',        'EMP_ID',                  'DF_ITEM_EXPERT_FK2');
+    ensure_emp_fk('DF_WORKFLOW_STEP',      'ACTOR_EMP_ID',            'DF_WORKFLOW_STEP_FK2');
+    ensure_emp_fk('DF_APPROVAL_RULE_STEP', 'ACTOR_EMP_ID',            'DF_APPROVAL_RULE_STEP_FK2');
+    ensure_emp_fk('DF_DOCUMENT',           'CREATOR_EMP_ID',          'DF_DOCUMENT_FK4');
+    ensure_emp_fk('DF_DOCUMENT',           'CURRENT_ASSIGNEE_EMP_ID', 'DF_DOCUMENT_FK5');
+    ensure_emp_fk('DF_DOCUMENT_ROUTE',     'ASSIGNED_EMP_ID',         'DF_DOCUMENT_ROUTE_FK3');
+    ensure_emp_fk('DF_DOCUMENT_ROUTE',     'DELEGATED_FROM_EMP_ID',   'DF_DOCUMENT_ROUTE_FK4');
+    ensure_emp_fk('DF_TASK',               'ASSIGNED_TO_EMP_ID',      'DF_TASK_FK5');
+    ensure_emp_fk('DF_TASK',               'ASSIGNED_BY_EMP_ID',      'DF_TASK_FK6');
+    ensure_emp_fk('DF_ACTION_HISTORY',     'ACTION_BY_EMP_ID',        'DF_ACTION_HISTORY_FK5');
+    ensure_emp_fk('DF_ACTION_HISTORY',     'ACTION_TO_EMP_ID',        'DF_ACTION_HISTORY_FK6');
+    ensure_emp_fk('DF_DISTRIBUTION',       'RECIPIENT_EMP_ID',        'DF_DISTRIBUTION_FK2');
+    ensure_emp_fk('DF_DISTRIBUTION',       'SENT_BY_EMP_ID',          'DF_DISTRIBUTION_FK3');
+
+    restore_triggers;
+
+    -- 4. Synchronize all DF_*_SEQ sequences above current table MAX(PK)
     sync_seq('DF_ROLE_SEQ',               'DF_ROLE',                'ROLE_ID');
     sync_seq('DF_DOCUMENT_TYPE_SEQ',      'DF_DOCUMENT_TYPE',       'TYPE_ID');
     sync_seq('DF_APP_USER_SEQ',           'DF_APP_USER',            'APP_USER_ID');
@@ -181,7 +442,11 @@ begin
     sync_seq('DF_DISTRIBUTION_SEQ',       'DF_DISTRIBUTION',        'DISTRIBUTION_ID');
 
     commit;
-    dbms_output.put_line('Schema v2 upgrade and sequence sync complete.');
+    dbms_output.put_line('Schema v2 upgrade, EMPLOYEES.ID FK migration, and sequence sync complete.');
+exception
+    when others then
+        restore_triggers;
+        raise;
 end;
 /
 
@@ -276,9 +541,9 @@ declare
     l_count number;
 begin
     select count(*) into l_count from employees e
-     where upper(e.emp_id) = upper(:new.emp_id) and nvl(e.status,0) = 1;
+     where e.id = :new.emp_id and nvl(e.status,0) = 1;
     if l_count <> 1 then
-        raise_application_error(-20096, 'DF_APP_USER requires one active EMPLOYEES.EMP_ID.');
+        raise_application_error(-20096, 'DF_APP_USER requires one active EMPLOYEES.ID.');
     end if;
 end;
 /
@@ -290,9 +555,9 @@ declare
     l_count number;
 begin
     select count(*) into l_count from employees e
-     where upper(e.emp_id) = upper(:new.emp_id) and nvl(e.status,0) = 1;
+     where e.id = :new.emp_id and nvl(e.status,0) = 1;
     if l_count <> 1 then
-        raise_application_error(-20097, 'Role assignment requires one active EMPLOYEES.EMP_ID.');
+        raise_application_error(-20097, 'Role assignment requires one active EMPLOYEES.ID.');
     end if;
 end;
 /
@@ -304,9 +569,9 @@ declare
     l_count number;
 begin
     select count(*) into l_count from employees e
-     where upper(e.emp_id) = upper(:new.emp_id) and nvl(e.status,0) = 1;
+     where e.id = :new.emp_id and nvl(e.status,0) = 1;
     if l_count <> 1 then
-        raise_application_error(-20098, 'Item expert requires one active EMPLOYEES.EMP_ID.');
+        raise_application_error(-20098, 'Item expert requires one active EMPLOYEES.ID.');
     end if;
 end;
 /
@@ -318,10 +583,84 @@ declare
     l_count number;
 begin
     select count(*) into l_count from employees e
-     where upper(e.emp_id) in (upper(:new.from_emp_id), upper(:new.to_emp_id))
+     where e.id in (:new.from_emp_id, :new.to_emp_id)
        and nvl(e.status,0) = 1;
     if l_count <> 2 then
-        raise_application_error(-20099, 'Delegation requires two active EMPLOYEES.EMP_ID values.');
+        raise_application_error(-20099, 'Delegation requires two active EMPLOYEES.ID values.');
+    end if;
+end;
+/
+
+create or replace trigger df_workflow_step_actor_biu
+before insert or update of actor_type, actor_id, actor_emp_id on df_workflow_step
+for each row
+declare
+    l_emp_id number;
+begin
+    if upper(trim(:new.actor_type)) = 'EMPLOYEE' then
+        if :new.actor_emp_id is null and trim(:new.actor_id) is not null then
+            if regexp_like(trim(:new.actor_id), '^\d+$') then
+                :new.actor_emp_id := to_number(trim(:new.actor_id));
+            else
+                begin
+                    select id into l_emp_id
+                      from (
+                            select e.id
+                              from employees e
+                             where upper(e.emp_id) = upper(trim(:new.actor_id))
+                             order by case when nvl(e.status,0) = 1 then 0 else 1 end,
+                                      e.upd_date desc nulls last, e.id desc
+                           )
+                     where rownum = 1;
+                    :new.actor_emp_id := l_emp_id;
+                exception
+                    when no_data_found then
+                        raise_application_error(-20096, 'Workflow step EMPLOYEE actor not found in EMPLOYEES: ' || :new.actor_id);
+                end;
+            end if;
+        end if;
+        if :new.actor_emp_id is not null then
+            :new.actor_id := to_char(:new.actor_emp_id);
+        end if;
+    else
+        :new.actor_emp_id := null;
+    end if;
+end;
+/
+
+create or replace trigger df_approval_rule_step_actor_biu
+before insert or update of actor_type, actor_id, actor_emp_id on df_approval_rule_step
+for each row
+declare
+    l_emp_id number;
+begin
+    if upper(trim(:new.actor_type)) = 'EMPLOYEE' then
+        if :new.actor_emp_id is null and trim(:new.actor_id) is not null then
+            if regexp_like(trim(:new.actor_id), '^\d+$') then
+                :new.actor_emp_id := to_number(trim(:new.actor_id));
+            else
+                begin
+                    select id into l_emp_id
+                      from (
+                            select e.id
+                              from employees e
+                             where upper(e.emp_id) = upper(trim(:new.actor_id))
+                             order by case when nvl(e.status,0) = 1 then 0 else 1 end,
+                                      e.upd_date desc nulls last, e.id desc
+                           )
+                     where rownum = 1;
+                    :new.actor_emp_id := l_emp_id;
+                exception
+                    when no_data_found then
+                        raise_application_error(-20096, 'Approval rule step EMPLOYEE actor not found in EMPLOYEES: ' || :new.actor_id);
+                end;
+            end if;
+        end if;
+        if :new.actor_emp_id is not null then
+            :new.actor_id := to_char(:new.actor_emp_id);
+        end if;
+    else
+        :new.actor_emp_id := null;
     end if;
 end;
 /
@@ -333,8 +672,8 @@ create or replace package pkg_df_history authid definer as
     procedure log_action(
         p_document_id      in number,
         p_action_type      in varchar2,
-        p_action_by_emp_id in varchar2,
-        p_action_to_emp_id in varchar2 default null,
+        p_action_by_emp_id in number,
+        p_action_to_emp_id in number default null,
         p_route_id         in number default null,
         p_task_id          in number default null,
         p_from_status      in varchar2 default null,
@@ -348,8 +687,8 @@ create or replace package body pkg_df_history as
     procedure log_action(
         p_document_id      in number,
         p_action_type      in varchar2,
-        p_action_by_emp_id in varchar2,
-        p_action_to_emp_id in varchar2 default null,
+        p_action_by_emp_id in number,
+        p_action_to_emp_id in number default null,
         p_route_id         in number default null,
         p_task_id          in number default null,
         p_from_status      in varchar2 default null,
@@ -375,7 +714,7 @@ create or replace package body pkg_df_history as
             comments, parent_action_id, ip_address, apex_session_id, app_user)
         values (
             p_document_id, p_route_id, p_task_id, upper(trim(p_action_type)),
-            upper(trim(p_action_by_emp_id)), upper(trim(p_action_to_emp_id)),
+            p_action_by_emp_id, p_action_to_emp_id,
             upper(trim(p_from_status)), upper(trim(p_to_status)),
             p_comments, p_parent_action_id, l_remote_address,
             sys_context('APEX$SESSION','APP_SESSION'),
@@ -385,38 +724,41 @@ end pkg_df_history;
 /
 
 create or replace package pkg_df_actor authid definer as
-    function is_active_employee(p_emp_id in varchar2) return varchar2;
+    function is_active_employee(p_emp_id in number) return varchar2;
 
     function get_role_employee(
         p_role_code   in varchar2,
         p_document_id in number,
-        p_role_id     out number) return varchar2;
+        p_role_id     out number) return number;
 
-    function get_department_head(p_document_id in number, p_role_id out number) return varchar2;
-    function get_item_expert(p_document_id in number) return varchar2;
-    function get_concerned_ed(p_document_id in number, p_role_id out number) return varchar2;
+    function get_department_head(p_document_id in number, p_role_id out number) return number;
+    function get_item_expert(p_document_id in number) return number;
+    function get_concerned_ed(p_document_id in number, p_role_id out number) return number;
 
     function resolve_actor(
-        p_actor_type        in varchar2,
-        p_actor_id          in varchar2,
-        p_document_id       in number,
-        p_role_id           out number,
-        p_delegated_from_emp_id out varchar2) return varchar2;
+        p_actor_type            in varchar2,
+        p_actor_id              in varchar2,
+        p_document_id           in number,
+        p_role_id               out number,
+        p_delegated_from_emp_id out number) return number;
 
     function resolve_actor_for_display(
         p_actor_type  in varchar2,
         p_actor_id    in varchar2,
-        p_document_id in number) return varchar2;
+        p_document_id in number) return number;
 end pkg_df_actor;
 /
 
 create or replace package body pkg_df_actor as
-    function is_active_employee(p_emp_id in varchar2) return varchar2 is
+    function is_active_employee(p_emp_id in number) return varchar2 is
         l_count number;
     begin
+        if p_emp_id is null then
+            return 'N';
+        end if;
         select count(*) into l_count
           from employees e
-         where upper(e.emp_id) = upper(trim(p_emp_id))
+         where e.id = p_emp_id
            and nvl(e.status, 0) = 1;
         return case when l_count > 0 then 'Y' else 'N' end;
     end is_active_employee;
@@ -424,8 +766,8 @@ create or replace package body pkg_df_actor as
     function get_role_employee(
         p_role_code   in varchar2,
         p_document_id in number,
-        p_role_id     out number) return varchar2 is
-        l_emp_id varchar2(30);
+        p_role_id     out number) return number is
+        l_emp_id number;
     begin
         select role_id, emp_id
           into p_role_id, l_emp_id
@@ -439,7 +781,7 @@ create or replace package body pkg_df_actor as
                   from df_role r
                   join df_role_assignment ra on ra.role_id = r.role_id
                   join df_document d on d.document_id = p_document_id
-                  join employees e on upper(e.emp_id) = upper(ra.emp_id)
+                  join employees e on e.id = ra.emp_id
                  where r.role_code = upper(trim(p_role_code))
                    and r.active_yn = 'Y'
                    and ra.active_yn = 'Y'
@@ -452,7 +794,7 @@ create or replace package body pkg_df_actor as
                  order by specificity desc, ra.priority_no, ra.effective_from desc, ra.assignment_id
                )
          where rownum = 1;
-        return upper(l_emp_id);
+        return l_emp_id;
     exception
         when no_data_found then
             raise_application_error(-20002,
@@ -460,8 +802,8 @@ create or replace package body pkg_df_actor as
                 ' and document ' || p_document_id || '.');
     end get_role_employee;
 
-    function get_department_head(p_document_id in number, p_role_id out number) return varchar2 is
-        l_emp_id varchar2(30);
+    function get_department_head(p_document_id in number, p_role_id out number) return number is
+        l_emp_id number;
     begin
         -- Always resolve the applicant's (creator's) own Department Head first,
         -- matching creator's company, unit, location, and department from EMPLOYEES
@@ -478,9 +820,9 @@ create or replace package body pkg_df_actor as
                   from df_role r
                   join df_role_assignment ra on ra.role_id = r.role_id
                   join df_document d on d.document_id = p_document_id
-                  left join employees ce on upper(ce.emp_id) = upper(d.creator_emp_id)
+                  left join employees ce on ce.id = d.creator_emp_id
                                         and nvl(ce.status, 0) = 1
-                  join employees e on upper(e.emp_id) = upper(ra.emp_id)
+                  join employees e on e.id = ra.emp_id
                  where r.role_code = 'DEPT_HEAD'
                    and r.active_yn = 'Y'
                    and ra.active_yn = 'Y'
@@ -493,20 +835,20 @@ create or replace package body pkg_df_actor as
                  order by specificity desc, ra.priority_no, ra.effective_from desc, ra.assignment_id
                )
          where rownum = 1;
-        return upper(l_emp_id);
+        return l_emp_id;
     exception
         when no_data_found then
             raise_application_error(-20002,
                 'No active DEPT_HEAD role assignment for applicant of document ' || p_document_id || '.');
     end;
 
-    function get_concerned_ed(p_document_id in number, p_role_id out number) return varchar2 is
+    function get_concerned_ed(p_document_id in number, p_role_id out number) return number is
     begin
         return get_role_employee('CONCERNED_ED', p_document_id, p_role_id);
     end;
 
-    function get_item_expert(p_document_id in number) return varchar2 is
-        l_emp_id varchar2(30);
+    function get_item_expert(p_document_id in number) return number is
+        l_emp_id number;
     begin
         select emp_id
           into l_emp_id
@@ -519,7 +861,7 @@ create or replace package body pkg_df_actor as
                   from df_purchase p
                   join df_document d on d.document_id = p.document_id
                   join df_item_expert ie on ie.item_id = p.primary_item_id
-                  join employees e on upper(e.emp_id) = upper(ie.emp_id)
+                  join employees e on e.id = ie.emp_id
                  where p.document_id = p_document_id
                    and ie.active_yn = 'Y'
                    and nvl(e.status, 0) = 1
@@ -531,7 +873,7 @@ create or replace package body pkg_df_actor as
                           ie.effective_from desc, ie.item_expert_id
                )
          where rownum = 1;
-        return upper(l_emp_id);
+        return l_emp_id;
     exception
         when no_data_found then
             raise_application_error(-20003,
@@ -539,10 +881,10 @@ create or replace package body pkg_df_actor as
     end get_item_expert;
 
     function apply_delegation(
-        p_emp_id       in varchar2,
+        p_emp_id       in number,
         p_role_id      in number,
-        p_original_emp out varchar2) return varchar2 is
-        l_delegate varchar2(30);
+        p_original_emp out number) return number is
+        l_delegate number;
     begin
         p_original_emp := null;
         select to_emp_id
@@ -552,8 +894,8 @@ create or replace package body pkg_df_actor as
                        case when d.role_id = p_role_id then 0 else 1 end role_order,
                        d.start_date, d.delegation_id
                   from df_delegation d
-                  join employees e on upper(e.emp_id) = upper(d.to_emp_id)
-                 where upper(d.from_emp_id) = upper(p_emp_id)
+                  join employees e on e.id = d.to_emp_id
+                 where d.from_emp_id = p_emp_id
                    and d.active_yn = 'Y'
                    and nvl(e.status, 0) = 1
                    and trunc(sysdate) between d.start_date and d.end_date
@@ -561,30 +903,44 @@ create or replace package body pkg_df_actor as
                  order by role_order, d.start_date desc, d.delegation_id
                )
          where rownum = 1;
-        p_original_emp := upper(p_emp_id);
-        return upper(l_delegate);
+        p_original_emp := p_emp_id;
+        return l_delegate;
     exception when no_data_found then
-        return upper(p_emp_id);
+        return p_emp_id;
     end apply_delegation;
 
     function resolve_actor(
-        p_actor_type        in varchar2,
-        p_actor_id          in varchar2,
-        p_document_id       in number,
-        p_role_id           out number,
-        p_delegated_from_emp_id out varchar2) return varchar2 is
-        l_emp_id varchar2(30);
+        p_actor_type            in varchar2,
+        p_actor_id              in varchar2,
+        p_document_id           in number,
+        p_role_id               out number,
+        p_delegated_from_emp_id out number) return number is
+        l_emp_id number;
         l_type   varchar2(30) := upper(trim(p_actor_type));
+        l_raw    varchar2(60) := trim(p_actor_id);
     begin
         p_role_id := null;
         p_delegated_from_emp_id := null;
 
         case l_type
             when 'EMPLOYEE' then
-                if p_actor_id is null then
-                    raise_application_error(-20004, 'EMPLOYEE actor requires ACTOR_ID.');
+                if l_raw is null then
+                    raise_application_error(-20004, 'EMPLOYEE actor requires ACTOR_ID (EMPLOYEES.ID).');
                 end if;
-                l_emp_id := upper(trim(p_actor_id));
+                if regexp_like(l_raw, '^\d+$') then
+                    l_emp_id := to_number(l_raw);
+                else
+                    begin
+                        select e.id into l_emp_id
+                          from employees e
+                         where upper(e.emp_id) = upper(l_raw)
+                           and nvl(e.status, 0) = 1
+                           and rownum = 1;
+                    exception
+                        when no_data_found then
+                            raise_application_error(-20006, 'Employee is missing or inactive: ' || l_raw);
+                    end;
+                end if;
                 if is_active_employee(l_emp_id) <> 'Y' then
                     raise_application_error(-20006, 'Employee is missing or inactive: ' || l_emp_id);
                 end if;
@@ -597,7 +953,7 @@ create or replace package body pkg_df_actor as
             when 'CONCERNED_ED' then
                 l_emp_id := get_concerned_ed(p_document_id, p_role_id);
             when 'DOCUMENT_CREATOR' then
-                select upper(creator_emp_id) into l_emp_id
+                select creator_emp_id into l_emp_id
                   from df_document where document_id = p_document_id;
             else
                 raise_application_error(-20005, 'Unsupported actor type: ' || l_type);
@@ -609,14 +965,191 @@ create or replace package body pkg_df_actor as
     function resolve_actor_for_display(
         p_actor_type  in varchar2,
         p_actor_id    in varchar2,
-        p_document_id in number) return varchar2 is
+        p_document_id in number) return number is
         l_role_id number;
-        l_delegated_from varchar2(30);
+        l_delegated_from number;
     begin
         return resolve_actor(p_actor_type, p_actor_id, p_document_id,
             l_role_id, l_delegated_from);
     end resolve_actor_for_display;
 end pkg_df_actor;
+/
+
+create or replace package pkg_df_security authid definer as
+    function current_emp_id return number;
+    function is_super_admin(p_emp_id number default null) return varchar2;
+    procedure assert_super_admin(
+        p_emp_id number   default null,
+        p_action varchar2 default 'delete records');
+    procedure begin_super_admin_delete(
+        p_emp_id number   default null,
+        p_action varchar2 default 'delete records');
+    procedure end_super_admin_delete;
+    function is_authorized_draft_delete return varchar2;
+    function has_pending_workflow_task(p_document_id number, p_emp_id number default null) return varchar2;
+    function has_pending_review(p_document_id number, p_emp_id number default null) return varchar2;
+    function can_view_document(p_document_id number, p_emp_id number default null) return varchar2;
+end pkg_df_security;
+/
+
+create or replace package body pkg_df_security as
+    g_delete_depth  pls_integer := 0;
+    g_delete_emp_id number      := null;
+
+    function current_emp_id return number is
+        l_emp_id number;
+        l_user varchar2(255) := coalesce(sys_context('APEX$SESSION','APP_USER'),
+                                         sys_context('USERENV','SESSION_USER'));
+    begin
+        -- Optional alias mapping: use this when APP_USER is not EMPLOYEES.EMP_ID.
+        begin
+            select a.emp_id
+              into l_emp_id
+              from df_app_user a
+              join employees e on e.id = a.emp_id
+             where upper(a.app_username) = upper(trim(l_user))
+               and a.active_yn = 'Y'
+               and nvl(e.status,0) = 1
+               and rownum = 1;
+
+            return l_emp_id;
+        exception
+            when no_data_found then
+                null;
+        end;
+
+        -- Page 9999 authenticates with EMPLOYEES.EMP_ID; resolve directly to EMPLOYEES.ID.
+        begin
+            select e.id
+              into l_emp_id
+              from employees e
+             where upper(e.emp_id) = upper(trim(l_user))
+               and nvl(e.status,0) = 1
+               and rownum = 1;
+
+            return l_emp_id;
+        exception
+            when no_data_found then
+                null;
+        end;
+
+        -- Fallback when session APP_USER is a numeric EMPLOYEES.ID
+        if regexp_like(trim(l_user), '^\d+$') then
+            select e.id
+              into l_emp_id
+              from employees e
+             where e.id = to_number(trim(l_user))
+               and nvl(e.status,0) = 1
+               and rownum = 1;
+            return l_emp_id;
+        end if;
+
+        return null;
+    exception
+        when no_data_found then
+            return null;
+    end;
+
+    -- Super Admin is defined by USER_GROUP.ID = 1 ('Super Admin') on active EMPLOYEES.USER_GRP.
+    function is_super_admin(p_emp_id number default null) return varchar2 is
+        l_emp_id number := coalesce(p_emp_id, g_delete_emp_id, current_emp_id);
+        l_count  number;
+    begin
+        if l_emp_id is null then
+            return 'N';
+        end if;
+        select count(*)
+          into l_count
+          from employees e
+         where e.id = l_emp_id
+           and nvl(e.status, 0) = 1
+           and nvl(e.user_grp, 0) = 1;
+        return case when l_count > 0 then 'Y' else 'N' end;
+    end is_super_admin;
+
+    procedure assert_super_admin(
+        p_emp_id number   default null,
+        p_action varchar2 default 'delete records') is
+    begin
+        if is_super_admin(p_emp_id) <> 'Y' then
+            raise_application_error(-20085,
+                'Access denied: Only Super Admin is allowed to ' ||
+                nvl(trim(p_action), 'delete records') || '.');
+        end if;
+    end assert_super_admin;
+
+    procedure begin_super_admin_delete(
+        p_emp_id number   default null,
+        p_action varchar2 default 'delete records') is
+        l_emp_id number := coalesce(p_emp_id, g_delete_emp_id, current_emp_id);
+    begin
+        assert_super_admin(l_emp_id, p_action);
+        g_delete_depth  := g_delete_depth + 1;
+        g_delete_emp_id := l_emp_id;
+    end begin_super_admin_delete;
+
+    procedure end_super_admin_delete is
+    begin
+        if g_delete_depth > 1 then
+            g_delete_depth := g_delete_depth - 1;
+        else
+            g_delete_depth  := 0;
+            g_delete_emp_id := null;
+        end if;
+    end end_super_admin_delete;
+
+    function is_authorized_draft_delete return varchar2 is
+    begin
+        if g_delete_depth > 0 and is_super_admin(g_delete_emp_id) = 'Y' then
+            return 'Y';
+        end if;
+        return 'N';
+    end is_authorized_draft_delete;
+
+    function has_pending_workflow_task(p_document_id number, p_emp_id number default null) return varchar2 is
+        l_count number;
+        l_emp number := nvl(p_emp_id, current_emp_id);
+    begin
+        if l_emp is null then return 'N'; end if;
+        select count(*) into l_count from df_task
+         where document_id = p_document_id and task_type = 'WORKFLOW'
+           and status = 'PENDING' and assigned_to_emp_id = l_emp;
+        return case when l_count > 0 then 'Y' else 'N' end;
+    end;
+
+    function has_pending_review(p_document_id number, p_emp_id number default null) return varchar2 is
+        l_count number;
+        l_emp number := nvl(p_emp_id, current_emp_id);
+    begin
+        if l_emp is null then return 'N'; end if;
+        select count(*) into l_count from df_task
+         where document_id = p_document_id and task_type = 'REVIEW'
+           and status = 'PENDING' and assigned_to_emp_id = l_emp;
+        return case when l_count > 0 then 'Y' else 'N' end;
+    end;
+
+    function can_view_document(p_document_id number, p_emp_id number default null) return varchar2 is
+        l_count number;
+        l_emp number := nvl(p_emp_id, current_emp_id);
+    begin
+        if l_emp is null then return 'N'; end if;
+        select count(*) into l_count
+          from dual
+         where exists (select 1 from df_document d
+                        where d.document_id = p_document_id and d.creator_emp_id = l_emp)
+            or exists (select 1 from df_task t
+                        where t.document_id = p_document_id and t.assigned_to_emp_id = l_emp)
+            or exists (select 1 from df_distribution x
+                        where x.document_id = p_document_id and x.recipient_type = 'EMPLOYEE'
+                          and x.recipient_emp_id = l_emp)
+            or exists (select 1 from df_distribution x
+                         join employees e on e.id = l_emp
+                        where x.document_id = p_document_id
+                          and x.recipient_type = 'DEPARTMENT'
+                          and x.recipient_dept_id = e.dept_id);
+        return case when l_count > 0 then 'Y' else 'N' end;
+    end;
+end pkg_df_security;
 /
 
 -- =============================================================================
@@ -627,7 +1160,7 @@ create or replace package pkg_df_document authid definer as
         p_type_id               in number,
         p_subject               in varchar2,
         p_body_clob             in clob,
-        p_creator_emp_id        in varchar2,
+        p_creator_emp_id        in number,
         p_department_id         in number default null,
         p_unit_id               in number default null,
         p_company_id            in number default null,
@@ -645,7 +1178,7 @@ create or replace package pkg_df_document authid definer as
 
     procedure update_draft(
         p_document_id   in number,
-        p_emp_id        in varchar2,
+        p_emp_id        in number,
         p_subject       in varchar2,
         p_body_clob     in clob,
         p_total_amount  in number,
@@ -653,7 +1186,7 @@ create or replace package pkg_df_document authid definer as
 
     procedure save_purchase(
         p_document_id    in number,
-        p_emp_id         in varchar2,
+        p_emp_id         in number,
         p_primary_item_id in number,
         p_purchase_type  in varchar2,
         p_total_amount   in number,
@@ -663,11 +1196,23 @@ create or replace package pkg_df_document authid definer as
 
     procedure add_purchase_item(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_item_id     in number,
         p_description in varchar2,
         p_qty         in number,
         p_unit_price  in number);
+
+    procedure delete_purchase_item(
+        p_purchase_item_id in number,
+        p_emp_id           in number default null);
+
+    procedure delete_attachment(
+        p_attachment_id in number,
+        p_emp_id        in number default null);
+
+    procedure delete_document(
+        p_document_id in number,
+        p_emp_id      in number default null);
 
     procedure create_version(
         p_document_id  in number,
@@ -684,7 +1229,7 @@ end pkg_df_document;
 /
 
 create or replace package body pkg_df_document as
-    procedure assert_editable(p_document_id number, p_emp_id varchar2) is
+    procedure assert_editable(p_document_id number, p_emp_id number) is
         l_creator df_document.creator_emp_id%type;
         l_status  df_document.current_status%type;
     begin
@@ -693,7 +1238,7 @@ create or replace package body pkg_df_document as
           from df_document
          where document_id = p_document_id
          for update;
-        if upper(l_creator) <> upper(trim(p_emp_id)) then
+        if l_creator <> p_emp_id then
             raise_application_error(-20010, 'Only the document creator may edit this document.');
         end if;
         if l_status not in ('DRAFT','RETURNED') then
@@ -707,7 +1252,7 @@ create or replace package body pkg_df_document as
         p_type_id               in number,
         p_subject               in varchar2,
         p_body_clob             in clob,
-        p_creator_emp_id        in varchar2,
+        p_creator_emp_id        in number,
         p_department_id         in number default null,
         p_unit_id               in number default null,
         p_company_id            in number default null,
@@ -736,19 +1281,19 @@ create or replace package body pkg_df_document as
         l_comp_code df_document.company_code%type    := trim(p_company_code);
         l_loc_code  df_document.location_code%type   := trim(p_location_code);
     begin
-        if trim(p_subject) is null or trim(p_creator_emp_id) is null then
+        if trim(p_subject) is null or p_creator_emp_id is null then
             raise_application_error(-20013, 'Subject and creator employee are required.');
         end if;
         begin
             select e.dept_id, e.branch_id, e.com_id, e.loc_id
               into l_emp_department_id, l_emp_unit_id, l_emp_company_id, l_emp_location_id
               from employees e
-             where upper(e.emp_id) = upper(trim(p_creator_emp_id))
+             where e.id = p_creator_emp_id
                and nvl(e.status, 0) = 1;
         exception when no_data_found then
             raise_application_error(-20009, 'Creator employee is missing or inactive: ' || p_creator_emp_id);
         when too_many_rows then
-            raise_application_error(-20008, 'Duplicate active EMPLOYEES.EMP_ID: ' || p_creator_emp_id);
+            raise_application_error(-20008, 'Duplicate active EMPLOYEES.ID: ' || p_creator_emp_id);
         end;
         select count(*) into l_active from df_document_type
          where type_id = p_type_id and active_yn = 'Y';
@@ -806,7 +1351,7 @@ create or replace package body pkg_df_document as
             document_date, priority_code,
             confidentiality_level, total_amount, currency_code)
         values (
-            p_type_id, trim(p_subject), p_body_clob, upper(trim(p_creator_emp_id)),
+            p_type_id, trim(p_subject), p_body_clob, p_creator_emp_id,
             l_dept_id, l_dept_code,
             l_unit_id, l_unit_code,
             l_comp_id, l_comp_code,
@@ -821,7 +1366,7 @@ create or replace package body pkg_df_document as
 
     procedure update_draft(
         p_document_id   in number,
-        p_emp_id        in varchar2,
+        p_emp_id        in number,
         p_subject       in varchar2,
         p_body_clob     in clob,
         p_total_amount  in number,
@@ -845,7 +1390,7 @@ create or replace package body pkg_df_document as
 
     procedure save_purchase(
         p_document_id     in number,
-        p_emp_id          in varchar2,
+        p_emp_id          in number,
         p_primary_item_id in number,
         p_purchase_type   in varchar2,
         p_total_amount    in number,
@@ -888,7 +1433,7 @@ create or replace package body pkg_df_document as
 
     procedure add_purchase_item(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_item_id     in number,
         p_description in varchar2,
         p_qty         in number,
@@ -898,6 +1443,149 @@ create or replace package body pkg_df_document as
         insert into df_purchase_item(document_id, item_id, description, qty, unit_price)
         values (p_document_id, p_item_id, p_description, p_qty, p_unit_price);
     end add_purchase_item;
+
+    procedure assert_draft_no_transaction(p_document_id in number) is
+        l_doc    df_document%rowtype;
+        l_cnt    number;
+    begin
+        begin
+            select *
+              into l_doc
+              from df_document
+             where document_id = p_document_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20012, 'Document not found: ' || p_document_id);
+        end;
+
+        if l_doc.current_status <> 'DRAFT'
+           or l_doc.document_no is not null
+           or l_doc.submitted_at is not null
+           or l_doc.approved_at is not null
+           or l_doc.closed_at is not null
+           or l_doc.current_route_id is not null then
+            raise_application_error(-20086,
+                'Cannot delete document #' || p_document_id ||
+                ' because workflow transaction(s) have already occurred (status: ' ||
+                l_doc.current_status || '). Use CANCELLED status instead.');
+        end if;
+
+        select (select count(*) from df_document_route where document_id = p_document_id) +
+               (select count(*) from df_task where document_id = p_document_id) +
+               (select count(*) from df_document_version where document_id = p_document_id) +
+               (select count(*) from df_distribution where document_id = p_document_id) +
+               (select count(*) from df_action_history
+                 where document_id = p_document_id
+                   and upper(action_type) not in ('CREATED', 'UPDATED'))
+          into l_cnt
+          from dual;
+
+        if l_cnt > 0 then
+            raise_application_error(-20086,
+                'Cannot delete document #' || p_document_id ||
+                ' because route, task, version, distribution, or workflow history transaction(s) already exist.');
+        end if;
+    end assert_draft_no_transaction;
+
+    procedure delete_purchase_item(
+        p_purchase_item_id in number,
+        p_emp_id           in number default null) is
+        l_doc_id number;
+        l_started boolean := false;
+    begin
+        savepoint sp_del_pur_item;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete purchase line items');
+        l_started := true;
+
+        begin
+            select document_id
+              into l_doc_id
+              from df_purchase_item
+             where purchase_item_id = p_purchase_item_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20087, 'Purchase item line not found: ' || p_purchase_item_id);
+        end;
+
+        assert_draft_no_transaction(l_doc_id);
+
+        delete from df_purchase_item
+         where purchase_item_id = p_purchase_item_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_del_pur_item;
+            raise;
+    end delete_purchase_item;
+
+    procedure delete_attachment(
+        p_attachment_id in number,
+        p_emp_id        in number default null) is
+        l_doc_id  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_del_attachment;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete document attachments');
+        l_started := true;
+
+        begin
+            select document_id
+              into l_doc_id
+              from df_document_attachment
+             where attachment_id = p_attachment_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20088, 'Document attachment not found: ' || p_attachment_id);
+        end;
+
+        assert_draft_no_transaction(l_doc_id);
+
+        delete from df_document_attachment
+         where attachment_id = p_attachment_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_del_attachment;
+            raise;
+    end delete_attachment;
+
+    procedure delete_document(
+        p_document_id in number,
+        p_emp_id      in number default null) is
+        l_started boolean := false;
+    begin
+        savepoint sp_del_document;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete draft documents');
+        l_started := true;
+
+        assert_draft_no_transaction(p_document_id);
+
+        delete from df_purchase_item where document_id = p_document_id;
+        delete from df_purchase where document_id = p_document_id;
+        delete from df_document_attachment where document_id = p_document_id;
+        delete from df_action_history where document_id = p_document_id;
+        delete from df_document where document_id = p_document_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_del_document;
+            raise;
+    end delete_document;
 
     procedure create_version(
         p_document_id  in number,
@@ -1210,10 +1898,10 @@ create or replace package body pkg_df_rule as
         p_step_type varchar2, p_action_required varchar2, p_actor_type varchar2,
         p_actor_id varchar2, p_can_review varchar2, p_can_return varchar2,
         p_can_reject varchar2) is
-        l_emp_id varchar2(30);
+        l_emp_id number;
         l_role_id number;
-        l_delegated_from varchar2(30);
-        l_creator varchar2(30);
+        l_delegated_from number;
+        l_creator number;
         l_exists number;
     begin
         l_emp_id := pkg_df_actor.resolve_actor(p_actor_type, p_actor_id,
@@ -1221,11 +1909,11 @@ create or replace package body pkg_df_rule as
         select creator_emp_id into l_creator from df_document where document_id = p_document_id;
 
         -- Preserve legacy behavior: creator cannot approve their own document.
-        if upper(l_emp_id) = upper(l_creator) then return; end if;
+        if l_emp_id = l_creator then return; end if;
         select count(*) into l_exists from df_document_route
          where document_id = p_document_id
            and route_version_no = p_route_version_no
-           and upper(assigned_emp_id) = upper(l_emp_id);
+           and assigned_emp_id = l_emp_id;
         if l_exists > 0 then return; end if;
 
         insert into df_document_route(
@@ -1263,7 +1951,8 @@ create or replace package body pkg_df_rule as
                    order by step_no) loop
             if step_applies(s.step_id, p_document_id) = 'Y' then
                 insert_route(p_document_id, l_version_no, s.step_no, 'WORKFLOW_STEP', s.step_id,
-                    s.step_name, s.step_type, s.action_required, s.actor_type, s.actor_id,
+                    s.step_name, s.step_type, s.action_required, s.actor_type,
+                    case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end,
                     s.can_review_yn, s.can_return_yn, s.can_reject_yn);
             end if;
         end loop;
@@ -1274,7 +1963,8 @@ create or replace package body pkg_df_rule as
                        where rule_id = l_rule_id and active_yn = 'Y'
                        order by step_no) loop
                 insert_route(p_document_id, l_version_no, s.step_no, 'APPROVAL_RULE', s.rule_step_id,
-                    s.step_name, 'APPROVAL', s.action_required, s.actor_type, s.actor_id,
+                    s.step_name, 'APPROVAL', s.action_required, s.actor_type,
+                    case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end,
                     s.can_review_yn, s.can_return_yn, s.can_reject_yn);
                 exit when s.approval_limit is null or l_amount <= s.approval_limit;
             end loop;
@@ -1305,44 +1995,44 @@ end pkg_df_rule;
 create or replace package pkg_df_workflow authid definer as
     procedure submit_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2 default null);
 
     procedure forward_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2 default null);
 
     procedure recommend_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 
     procedure approve_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2 default null);
 
     procedure return_document(
         p_document_id      in number,
-        p_emp_id           in varchar2,
+        p_emp_id           in number,
         p_return_mode      in varchar2,
         p_return_route_id  in number default null,
         p_comments         in varchar2);
 
     procedure resubmit_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 
     procedure reject_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 
     procedure cancel_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 end pkg_df_workflow;
 /
@@ -1351,9 +2041,9 @@ create or replace package body pkg_df_workflow as
     procedure activate_route(
         p_document_id number,
         p_route_id number,
-        p_assigned_by varchar2,
+        p_assigned_by number,
         p_document_status varchar2 default 'IN_PROCESS') is
-        l_emp_id varchar2(30);
+        l_emp_id number;
         l_task_id number;
     begin
         update df_document_route
@@ -1365,7 +2055,7 @@ create or replace package body pkg_df_workflow as
         end if;
         select assigned_emp_id into l_emp_id from df_document_route where route_id = p_route_id;
         insert into df_task(document_id, route_id, task_type, assigned_to_emp_id, assigned_by_emp_id)
-        values (p_document_id, p_route_id, 'WORKFLOW', l_emp_id, upper(trim(p_assigned_by)))
+        values (p_document_id, p_route_id, 'WORKFLOW', l_emp_id, p_assigned_by)
         returning task_id into l_task_id;
         update df_document
            set current_status = p_document_status,
@@ -1376,9 +2066,9 @@ create or replace package body pkg_df_workflow as
 
     procedure submit_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2 default null) is
-        l_creator varchar2(30);
+        l_creator number;
         l_status varchar2(20);
         l_type_id number;
         l_company_id number;
@@ -1389,7 +2079,7 @@ create or replace package body pkg_df_workflow as
         l_purchase_yn varchar2(1);
         l_workflow_id number;
         l_route_id number;
-        l_assignee varchar2(30);
+        l_assignee number;
         l_count number;
         l_document_no varchar2(60);
     begin
@@ -1405,7 +2095,7 @@ create or replace package body pkg_df_workflow as
         if l_status <> 'DRAFT' then
             raise_application_error(-20031, 'Only a DRAFT document may be submitted.');
         end if;
-        if upper(l_creator) <> upper(trim(p_emp_id)) then
+        if l_creator <> p_emp_id then
             raise_application_error(-20032, 'Only the creator may submit this document.');
         end if;
         if l_purchase_yn = 'Y' then
@@ -1427,7 +2117,9 @@ create or replace package body pkg_df_workflow as
                current_status = 'SUBMITTED', submitted_at = systimestamp
          where document_id = p_document_id;
 
-        pkg_df_document.create_version(p_document_id, p_emp_id, 'Initial submission');
+        pkg_df_document.create_version(p_document_id,
+            coalesce(sys_context('APEX$SESSION','APP_USER'), to_char(p_emp_id)),
+            'Initial submission');
         pkg_df_rule.build_route(p_document_id, l_workflow_id);
         select route_id, assigned_emp_id into l_route_id, l_assignee
           from (select route_id, assigned_emp_id from df_document_route
@@ -1445,7 +2137,7 @@ create or replace package body pkg_df_workflow as
 
     procedure complete_step(
         p_document_id number,
-        p_emp_id varchar2,
+        p_emp_id number,
         p_action varchar2,
         p_comments varchar2) is
         l_task_id number;
@@ -1456,7 +2148,7 @@ create or replace package body pkg_df_workflow as
         l_is_final varchar2(1);
         l_old_status varchar2(20);
         l_next_route_id number;
-        l_next_emp varchar2(30);
+        l_next_emp number;
         l_action varchar2(30) := upper(trim(p_action));
         l_expected varchar2(30);
     begin
@@ -1470,7 +2162,7 @@ create or replace package body pkg_df_workflow as
          where t.document_id = p_document_id
            and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
-           and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
+           and t.assigned_to_emp_id = p_emp_id
          for update of t.status;
 
         l_expected := case l_required
@@ -1525,14 +2217,14 @@ create or replace package body pkg_df_workflow as
     end complete_step;
 
     procedure forward_document(
-        p_document_id in number, p_emp_id in varchar2,
+        p_document_id in number, p_emp_id in number,
         p_comments in varchar2 default null) is
     begin
         complete_step(p_document_id, p_emp_id, 'FORWARDED', p_comments);
     end;
 
     procedure recommend_document(
-        p_document_id in number, p_emp_id in varchar2, p_comments in varchar2) is
+        p_document_id in number, p_emp_id in number, p_comments in varchar2) is
     begin
         if trim(p_comments) is null then
             raise_application_error(-20039, 'Recommendation comments are required.');
@@ -1541,7 +2233,7 @@ create or replace package body pkg_df_workflow as
     end;
 
     procedure approve_document(
-        p_document_id in number, p_emp_id in varchar2,
+        p_document_id in number, p_emp_id in number,
         p_comments in varchar2 default null) is
     begin
         complete_step(p_document_id, p_emp_id, 'APPROVED', p_comments);
@@ -1549,7 +2241,7 @@ create or replace package body pkg_df_workflow as
 
     procedure return_document(
         p_document_id      in number,
-        p_emp_id           in varchar2,
+        p_emp_id           in number,
         p_return_mode      in varchar2,
         p_return_route_id  in number default null,
         p_comments         in varchar2) is
@@ -1559,10 +2251,10 @@ create or replace package body pkg_df_workflow as
         l_current_step number;
         l_can_return varchar2(1);
         l_old_status varchar2(20);
-        l_creator varchar2(30);
+        l_creator number;
         l_target_route number;
         l_target_step number;
-        l_target_emp varchar2(30);
+        l_target_emp number;
         l_mode varchar2(20) := upper(trim(p_return_mode));
     begin
         if trim(p_comments) is null then
@@ -1576,7 +2268,7 @@ create or replace package body pkg_df_workflow as
           join df_document d on d.document_id = t.document_id
          where t.document_id = p_document_id and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
-           and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
+           and t.assigned_to_emp_id = p_emp_id
          for update of t.status;
         if l_can_return <> 'Y' then
             raise_application_error(-20041, 'Return is not allowed at this route step.');
@@ -1630,15 +2322,15 @@ create or replace package body pkg_df_workflow as
 
     procedure resubmit_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2) is
-        l_creator varchar2(30);
+        l_creator number;
         l_status varchar2(20);
         l_current_route number;
         l_new_version number;
         l_workflow_id number;
         l_first_route number;
-        l_first_emp varchar2(30);
+        l_first_emp number;
     begin
         if trim(p_comments) is null then
             raise_application_error(-20044, 'Resubmission change reason is required.');
@@ -1646,7 +2338,7 @@ create or replace package body pkg_df_workflow as
         select creator_emp_id, current_status, current_route_id, version_no + 1
           into l_creator, l_status, l_current_route, l_new_version
           from df_document where document_id = p_document_id for update;
-        if upper(l_creator) <> upper(trim(p_emp_id)) or l_status <> 'RETURNED'
+        if l_creator <> p_emp_id or l_status <> 'RETURNED'
            or l_current_route is not null then
             raise_application_error(-20045, 'Only the creator may resubmit a document returned to the creator.');
         end if;
@@ -1659,7 +2351,9 @@ create or replace package body pkg_df_workflow as
            set version_no = l_new_version,
                workflow_id = l_workflow_id
          where document_id = p_document_id;
-        pkg_df_document.create_version(p_document_id, p_emp_id, p_comments);
+        pkg_df_document.create_version(p_document_id,
+            coalesce(sys_context('APEX$SESSION','APP_USER'), to_char(p_emp_id)),
+            p_comments);
 
         update df_document_route
            set status = 'CANCELLED'
@@ -1684,7 +2378,7 @@ create or replace package body pkg_df_workflow as
 
     procedure reject_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2) is
         l_task_id number;
         l_route_id number;
@@ -1701,7 +2395,7 @@ create or replace package body pkg_df_workflow as
           join df_document d on d.document_id = t.document_id
          where t.document_id = p_document_id and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
-           and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
+           and t.assigned_to_emp_id = p_emp_id
          for update of t.status;
         if l_can_reject <> 'Y' then
             raise_application_error(-20048, 'Reject is not allowed at this route step.');
@@ -1725,9 +2419,9 @@ create or replace package body pkg_df_workflow as
 
     procedure cancel_document(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2) is
-        l_creator varchar2(30);
+        l_creator number;
         l_status varchar2(20);
     begin
         if trim(p_comments) is null then
@@ -1735,7 +2429,7 @@ create or replace package body pkg_df_workflow as
         end if;
         select creator_emp_id, current_status into l_creator, l_status
           from df_document where document_id = p_document_id for update;
-        if upper(l_creator) <> upper(trim(p_emp_id)) or l_status not in ('DRAFT','RETURNED') then
+        if l_creator <> p_emp_id or l_status not in ('DRAFT','RETURNED') then
             raise_application_error(-20051, 'Only the creator may cancel a DRAFT or RETURNED document.');
         end if;
         update df_task set status = 'CANCELLED', completed_at = systimestamp
@@ -1759,14 +2453,14 @@ end pkg_df_workflow;
 create or replace package pkg_df_review authid definer as
     procedure request_review(
         p_document_id in number,
-        p_emp_id      in varchar2,
-        p_reviewer_emp_id in varchar2,
+        p_emp_id      in number,
+        p_reviewer_emp_id in number,
         p_instruction in varchar2,
         p_due_at      in timestamp with local time zone default null);
 
     procedure complete_review(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 end pkg_df_review;
 /
@@ -1774,8 +2468,8 @@ end pkg_df_review;
 create or replace package body pkg_df_review as
     procedure request_review(
         p_document_id in number,
-        p_emp_id      in varchar2,
-        p_reviewer_emp_id in varchar2,
+        p_emp_id      in number,
+        p_reviewer_emp_id in number,
         p_instruction in varchar2,
         p_due_at      in timestamp with local time zone default null) is
         l_parent_task_id number;
@@ -1785,13 +2479,13 @@ create or replace package body pkg_df_review as
         l_old_status varchar2(20);
         l_review_task_id number;
     begin
-        if trim(p_reviewer_emp_id) is null or trim(p_instruction) is null then
+        if p_reviewer_emp_id is null or trim(p_instruction) is null then
             raise_application_error(-20060, 'Reviewer and review instruction are required.');
         end if;
         if pkg_df_actor.is_active_employee(p_reviewer_emp_id) <> 'Y' then
             raise_application_error(-20066, 'Reviewer employee is missing or inactive.');
         end if;
-        if upper(trim(p_reviewer_emp_id)) = upper(trim(p_emp_id)) then
+        if p_reviewer_emp_id = p_emp_id then
             raise_application_error(-20061, 'A task owner cannot send a review to themselves.');
         end if;
 
@@ -1804,7 +2498,7 @@ create or replace package body pkg_df_review as
          where t.document_id = p_document_id
            and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
-           and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
+           and t.assigned_to_emp_id = p_emp_id
          for update of t.status;
         if l_can_review <> 'Y' or l_allow_review <> 'Y' then
             raise_application_error(-20062, 'Review is not allowed for this document or route step.');
@@ -1815,12 +2509,12 @@ create or replace package body pkg_df_review as
             document_id, route_id, task_type, assigned_to_emp_id,
             assigned_by_emp_id, due_at, parent_task_id, return_to_task_id, instruction)
         values (
-            p_document_id, l_route_id, 'REVIEW', upper(trim(p_reviewer_emp_id)),
-            upper(trim(p_emp_id)), p_due_at, l_parent_task_id, l_parent_task_id, p_instruction)
+            p_document_id, l_route_id, 'REVIEW', p_reviewer_emp_id,
+            p_emp_id, p_due_at, l_parent_task_id, l_parent_task_id, p_instruction)
         returning task_id into l_review_task_id;
 
         update df_document set current_status = 'UNDER_REVIEW',
-               current_assignee_emp_id = upper(trim(p_reviewer_emp_id))
+               current_assignee_emp_id = p_reviewer_emp_id
          where document_id = p_document_id;
         pkg_df_history.log_action(p_document_id, 'REVIEW_REQUESTED', p_emp_id,
             p_reviewer_emp_id, l_route_id, l_review_task_id,
@@ -1831,12 +2525,12 @@ create or replace package body pkg_df_review as
 
     procedure complete_review(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2) is
         l_review_task_id number;
         l_parent_task_id number;
         l_route_id number;
-        l_parent_emp varchar2(30);
+        l_parent_emp number;
     begin
         if trim(p_comments) is null then
             raise_application_error(-20064, 'Review comments are required.');
@@ -1846,7 +2540,7 @@ create or replace package body pkg_df_review as
           from df_task
          where document_id = p_document_id and task_type = 'REVIEW'
            and status = 'PENDING'
-           and upper(assigned_to_emp_id) = upper(trim(p_emp_id))
+           and assigned_to_emp_id = p_emp_id
          for update;
 
         select assigned_to_emp_id into l_parent_emp
@@ -1875,29 +2569,29 @@ end pkg_df_review;
 create or replace package pkg_df_distribution authid definer as
     procedure send_document(
         p_document_id      in number,
-        p_sent_by_emp_id   in varchar2,
+        p_sent_by_emp_id   in number,
         p_recipient_type   in varchar2,
-        p_recipient_emp_id in varchar2 default null,
+        p_recipient_emp_id in number default null,
         p_recipient_dept_id in number default null,
         p_recipient_dept_code in varchar2 default null,
         p_message          in varchar2 default null);
 
     procedure mark_viewed(
         p_distribution_id in number,
-        p_emp_id          in varchar2);
+        p_emp_id          in number);
 
     procedure acknowledge_document(
         p_distribution_id in number,
-        p_emp_id          in varchar2);
+        p_emp_id          in number);
 end pkg_df_distribution;
 /
 
 create or replace package body pkg_df_distribution as
     procedure send_document(
         p_document_id      in number,
-        p_sent_by_emp_id   in varchar2,
+        p_sent_by_emp_id   in number,
         p_recipient_type   in varchar2,
-        p_recipient_emp_id in varchar2 default null,
+        p_recipient_emp_id in number default null,
         p_recipient_dept_id in number default null,
         p_recipient_dept_code in varchar2 default null,
         p_message          in varchar2 default null) is
@@ -1915,12 +2609,19 @@ create or replace package body pkg_df_distribution as
         if l_status not in ('APPROVED','CLOSED') or l_allowed <> 'Y' then
             raise_application_error(-20070, 'Only approved documents enabled for distribution may be sent.');
         end if;
-        if l_type = 'EMPLOYEE' and trim(p_recipient_emp_id) is not null
+        if l_type = 'EMPLOYEE' and p_recipient_emp_id is not null
            and p_recipient_dept_id is null and p_recipient_dept_code is null then
             if pkg_df_actor.is_active_employee(p_recipient_emp_id) <> 'Y' then
                 raise_application_error(-20075, 'Recipient employee is missing or inactive.');
             end if;
-            l_to := upper(trim(p_recipient_emp_id));
+            begin
+                select coalesce(upper(e.emp_id), to_char(e.id))
+                  into l_to
+                  from employees e
+                 where e.id = p_recipient_emp_id;
+            exception when no_data_found then
+                l_to := to_char(p_recipient_emp_id);
+            end;
         elsif l_type = 'DEPARTMENT' and p_recipient_dept_id is not null
            and p_recipient_emp_id is null then
             select count(*) into l_count from employees e
@@ -1938,9 +2639,9 @@ create or replace package body pkg_df_distribution as
             document_id, recipient_type, recipient_emp_id,
             recipient_dept_id, recipient_dept_code,
             sent_by_emp_id, message)
-        values (p_document_id, l_type, upper(trim(p_recipient_emp_id)),
+        values (p_document_id, l_type, p_recipient_emp_id,
             p_recipient_dept_id, p_recipient_dept_code,
-            upper(trim(p_sent_by_emp_id)), p_message)
+            p_sent_by_emp_id, p_message)
         returning distribution_id into l_distribution_id;
         pkg_df_history.log_action(p_document_id, 'DISTRIBUTED', p_sent_by_emp_id,
             case when l_type = 'EMPLOYEE' then p_recipient_emp_id end,
@@ -1952,7 +2653,7 @@ create or replace package body pkg_df_distribution as
 
     procedure mark_viewed(
         p_distribution_id in number,
-        p_emp_id          in varchar2) is
+        p_emp_id          in number) is
         l_document_id number;
     begin
         update df_distribution
@@ -1960,7 +2661,7 @@ create or replace package body pkg_df_distribution as
                viewed_at = nvl(viewed_at, systimestamp)
          where distribution_id = p_distribution_id
            and recipient_type = 'EMPLOYEE'
-           and upper(recipient_emp_id) = upper(trim(p_emp_id))
+           and recipient_emp_id = p_emp_id
         returning document_id into l_document_id;
         pkg_df_history.log_action(l_document_id, 'VIEWED', p_emp_id,
             p_from_status => 'UNREAD', p_to_status => 'READ');
@@ -1970,7 +2671,7 @@ create or replace package body pkg_df_distribution as
 
     procedure acknowledge_document(
         p_distribution_id in number,
-        p_emp_id          in varchar2) is
+        p_emp_id          in number) is
         l_document_id number;
         l_old_status varchar2(20);
     begin
@@ -1978,7 +2679,7 @@ create or replace package body pkg_df_distribution as
           from df_distribution
          where distribution_id = p_distribution_id
            and recipient_type = 'EMPLOYEE'
-           and upper(recipient_emp_id) = upper(trim(p_emp_id))
+           and recipient_emp_id = p_emp_id
          for update;
         update df_distribution set delivery_status = 'ACKNOWLEDGED',
                viewed_at = nvl(viewed_at, systimestamp), acknowledged_at = systimestamp
@@ -2049,60 +2750,48 @@ select b.id branch_depo_id,
   from branch_depo b;
 
 create or replace view v_df_employee as
-select e.employee_id,
-       e.employee_code,
-       e.employee_name,
+select e.id employee_id,
+       upper(e.emp_id) employee_code,
+       trim(e.f_name || ' ' || e.l_name) employee_name,
        e.email,
        e.mobile,
-       e.department_id,
+       e.dept_id department_id,
        trim(dep.dept_name) department_name,
-       e.unit_id,
+       e.branch_id unit_id,
        trim(br.code) unit_code,
        trim(br.name) unit_name,
-       e.company_id,
+       e.com_id company_id,
        trim(co.code) company_code,
        trim(co.name) company_name,
-       e.location_id,
+       e.loc_id location_id,
        trim(loc.code) location_code,
        trim(loc.name) location_name,
-       e.designation_id,
+       e.desig_id designation_id,
        trim(des.code) designation_code,
        trim(des.designation) designation_name,
        e.job_id,
+       e.user_grp,
+       case when nvl(e.user_grp, 0) = 1 then 'Y' else 'N' end is_super_admin_yn,
        e.status,
-       e.active_yn
-  from (
-        select e.id employee_id,
-               upper(e.emp_id) employee_code,
-               trim(e.f_name || ' ' || e.l_name) employee_name,
-               e.email, e.mobile, e.dept_id department_id,
-               e.branch_id unit_id, e.com_id company_id, e.loc_id location_id,
-               e.desig_id designation_id, e.job_id, e.status,
-               case when nvl(e.status,0) = 1 then 'Y' else 'N' end active_yn,
-               row_number() over(
-                   partition by upper(e.emp_id)
-                   order by case when nvl(e.status,0) = 1 then 0 else 1 end,
-                            e.upd_date desc nulls last, e.id desc) rn
-          from employees e
-         where e.emp_id is not null
-       ) e
-  left join company co on co.id = e.company_id
-  left join departments dep on dep.id = e.department_id
-  left join branch_depo br on br.id = e.unit_id
-  left join branch_depo loc on loc.id = e.location_id
-  left join designations des on des.id = e.designation_id
- where e.rn = 1;
+       case when nvl(e.status,0) = 1 then 'Y' else 'N' end active_yn
+  from employees e
+  left join company co on co.id = e.com_id
+  left join departments dep on dep.id = e.dept_id
+  left join branch_depo br on br.id = e.branch_id
+  left join branch_depo loc on loc.id = e.loc_id
+  left join designations des on des.id = e.desig_id;
 
 create or replace view v_df_role_assignment_admin as
 select ra.assignment_id,
        ra.role_id,
        r.role_code,
        r.role_name,
-       upper(ra.emp_id) emp_id,
-       emp.employee_name,
-       emp.designation_name,
-       emp.email,
-       nvl(emp.active_yn, 'N') emp_active_yn,
+       ra.emp_id,
+       upper(e.emp_id) emp_code,
+       trim(e.f_name || ' ' || e.l_name) employee_name,
+       trim(des.designation) designation_name,
+       e.email,
+       case when nvl(e.status, 0) = 1 then 'Y' else 'N' end emp_active_yn,
        ra.company_id,
        coalesce(ra.company_code, trim(co.code)) company_code,
        trim(co.name) company_name,
@@ -2146,122 +2835,51 @@ select ra.assignment_id,
            when ra.effective_to is not null and trunc(sysdate) > ra.effective_to then 'EXPIRED'
            else 'CURRENT'
        end effective_status,
+       (select count(*)
+          from df_document_route dr
+          join df_document d on d.document_id = dr.document_id
+          left join employees ce on ce.id = d.creator_emp_id
+         where dr.assigned_role_id = ra.role_id
+           and (dr.assigned_emp_id = ra.emp_id or dr.delegated_from_emp_id = ra.emp_id)
+           and (ra.company_id is null or ra.company_id = nvl(d.company_id, ce.com_id))
+           and (ra.unit_id is null or ra.unit_id = nvl(d.unit_id, ce.branch_id))
+           and (ra.location_id is null or ra.location_id = nvl(d.location_id, ce.loc_id))
+           and (ra.department_id is null or ra.department_id = d.department_id or ra.department_id = ce.dept_id)) tx_usage_count,
+       case
+           when exists (
+               select 1
+                 from df_document_route dr
+                 join df_document d on d.document_id = dr.document_id
+                 left join employees ce on ce.id = d.creator_emp_id
+                where dr.assigned_role_id = ra.role_id
+                  and (dr.assigned_emp_id = ra.emp_id or dr.delegated_from_emp_id = ra.emp_id)
+                  and (ra.company_id is null or ra.company_id = nvl(d.company_id, ce.com_id))
+                  and (ra.unit_id is null or ra.unit_id = nvl(d.unit_id, ce.branch_id))
+                  and (ra.location_id is null or ra.location_id = nvl(d.location_id, ce.loc_id))
+                  and (ra.department_id is null or ra.department_id = d.department_id or ra.department_id = ce.dept_id)
+           ) then 'N'
+           else 'Y'
+       end can_delete_yn,
        ra.created_by,
        ra.created_at
   from df_role_assignment ra
   join df_role r on r.role_id = ra.role_id
+  left join employees e on e.id = ra.emp_id
+  left join designations des on des.id = e.desig_id
   left join company co on co.id = ra.company_id
   left join branch_depo br on br.id = ra.unit_id
   left join branch_depo loc on loc.id = ra.location_id
-  left join departments dep on dep.id = ra.department_id
-  outer apply (
-      select trim(e.f_name || ' ' || e.l_name) employee_name,
-             trim(des.designation) designation_name,
-             e.email,
-             case when nvl(e.status, 0) = 1 then 'Y' else 'N' end active_yn
-        from employees e
-        left join designations des on des.id = e.desig_id
-       where upper(e.emp_id) = upper(ra.emp_id)
-       order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                e.upd_date desc nulls last,
-                e.id desc
-       fetch first 1 row only
-  ) emp;
+  left join departments dep on dep.id = ra.department_id;
 
-create or replace package pkg_df_security authid definer as
-    function current_emp_id return varchar2;
-    function has_pending_workflow_task(p_document_id number, p_emp_id varchar2 default null) return varchar2;
-    function has_pending_review(p_document_id number, p_emp_id varchar2 default null) return varchar2;
-    function can_view_document(p_document_id number, p_emp_id varchar2 default null) return varchar2;
-end pkg_df_security;
-/
-
-create or replace package body pkg_df_security as
-    function current_emp_id return varchar2 is
-        l_emp_id varchar2(30);
-        l_user varchar2(255) := coalesce(sys_context('APEX$SESSION','APP_USER'),
-                                         sys_context('USERENV','SESSION_USER'));
-    begin
-        -- Optional alias mapping: use this when APP_USER is not EMPLOYEES.EMP_ID.
-        begin
-            select upper(a.emp_id)
-              into l_emp_id
-              from df_app_user a
-              join employees e on upper(e.emp_id) = upper(a.emp_id)
-             where upper(a.app_username) = upper(trim(l_user))
-               and a.active_yn = 'Y'
-               and nvl(e.status,0) = 1
-               and rownum = 1;
-
-            return l_emp_id;
-        exception
-            when no_data_found then
-                null;
-        end;
-
-        -- Page 9999 authenticates with EMPLOYEES.EMP_ID, so no alias row is required.
-        select upper(e.emp_id)
-          into l_emp_id
-          from employees e
-         where upper(e.emp_id) = upper(trim(l_user))
-           and nvl(e.status,0) = 1
-           and rownum = 1;
-
-        return l_emp_id;
-    exception
-        when no_data_found then
-            return null;
-    end;
-
-    function has_pending_workflow_task(p_document_id number, p_emp_id varchar2 default null) return varchar2 is
-        l_count number;
-        l_emp varchar2(30) := nvl(upper(trim(p_emp_id)), current_emp_id);
-    begin
-        select count(*) into l_count from df_task
-         where document_id = p_document_id and task_type = 'WORKFLOW'
-           and status = 'PENDING' and upper(assigned_to_emp_id) = l_emp;
-        return case when l_count > 0 then 'Y' else 'N' end;
-    end;
-
-    function has_pending_review(p_document_id number, p_emp_id varchar2 default null) return varchar2 is
-        l_count number;
-        l_emp varchar2(30) := nvl(upper(trim(p_emp_id)), current_emp_id);
-    begin
-        select count(*) into l_count from df_task
-         where document_id = p_document_id and task_type = 'REVIEW'
-           and status = 'PENDING' and upper(assigned_to_emp_id) = l_emp;
-        return case when l_count > 0 then 'Y' else 'N' end;
-    end;
-
-    function can_view_document(p_document_id number, p_emp_id varchar2 default null) return varchar2 is
-        l_count number;
-        l_emp varchar2(30) := nvl(upper(trim(p_emp_id)), current_emp_id);
-    begin
-        if l_emp is null then return 'N'; end if;
-        select count(*) into l_count
-          from dual
-         where exists (select 1 from df_document d
-                        where d.document_id = p_document_id and upper(d.creator_emp_id) = l_emp)
-            or exists (select 1 from df_task t
-                        where t.document_id = p_document_id and upper(t.assigned_to_emp_id) = l_emp)
-            or exists (select 1 from df_distribution x
-                        where x.document_id = p_document_id and x.recipient_type = 'EMPLOYEE'
-                          and upper(x.recipient_emp_id) = l_emp)
-            or exists (select 1 from df_distribution x
-                         join v_df_employee e on e.employee_code = l_emp
-                        where x.document_id = p_document_id
-                          and x.recipient_type = 'DEPARTMENT'
-                          and x.recipient_dept_id = e.department_id);
-        return case when l_count > 0 then 'Y' else 'N' end;
-    end;
-end pkg_df_security;
-/
+-- PKG_DF_SECURITY is defined in 03_core_packages.sql so core document/workflow
+-- packages and all APEX views/APIs share one canonical security package.
 
 create or replace view v_df_my_inbox as
 select t.task_id, t.document_id, t.route_id, d.document_no, d.subject,
        dt.type_name, r.step_name, r.action_required, d.priority_code,
        d.current_status, t.assigned_at, t.due_at,
-       d.creator_emp_id, ce.employee_name creator_name,
+       d.creator_emp_id, ce.employee_code creator_emp_code,
+       ce.employee_name creator_name,
        ce.designation_name creator_designation,
        coalesce(trim(dep.dept_name), d.department_code) department_name,
        coalesce(trim(loc.name), d.location_code) location_name,
@@ -2270,44 +2888,48 @@ select t.task_id, t.document_id, t.route_id, d.document_no, d.subject,
   join df_document d on d.document_id = t.document_id
   join df_document_type dt on dt.type_id = d.type_id
   join df_document_route r on r.route_id = t.route_id
-  left join v_df_employee ce on ce.employee_code = upper(d.creator_emp_id)
+  left join v_df_employee ce on ce.employee_id = d.creator_emp_id
   left join departments dep on dep.id = d.department_id
   left join branch_depo loc on loc.id = d.location_id
  where t.task_type = 'WORKFLOW' and t.status = 'PENDING'
-   and upper(t.assigned_to_emp_id) = pkg_df_security.current_emp_id;
+   and t.assigned_to_emp_id = pkg_df_security.current_emp_id;
 
 create or replace view v_df_review_inbox as
 select t.task_id, t.document_id, t.parent_task_id, d.document_no, d.subject,
        dt.type_name, t.assigned_by_emp_id requested_by_emp_id,
+       re.employee_code requested_by_emp_code,
        re.employee_name requested_by_name,
        re.designation_name requested_by_designation,
        t.instruction, t.assigned_at, t.due_at
   from df_task t
   join df_document d on d.document_id = t.document_id
   join df_document_type dt on dt.type_id = d.type_id
-  left join v_df_employee re on re.employee_code = upper(t.assigned_by_emp_id)
+  left join v_df_employee re on re.employee_id = t.assigned_by_emp_id
  where t.task_type = 'REVIEW' and t.status = 'PENDING'
-   and upper(t.assigned_to_emp_id) = pkg_df_security.current_emp_id;
+   and t.assigned_to_emp_id = pkg_df_security.current_emp_id;
 
 create or replace view v_df_my_submitted as
 select d.document_id, d.document_no, d.subject, dt.type_name,
        d.current_status, d.current_assignee_emp_id,
+       ae.employee_code current_assignee_emp_code,
        ae.employee_name current_assignee_name,
        d.total_amount, d.currency_code, d.document_date, d.submitted_at, d.approved_at
   from df_document d
   join df_document_type dt on dt.type_id = d.type_id
-  left join v_df_employee ae on ae.employee_code = upper(d.current_assignee_emp_id)
- where upper(d.creator_emp_id) = pkg_df_security.current_emp_id;
+  left join v_df_employee ae on ae.employee_id = d.current_assignee_emp_id
+ where d.creator_emp_id = pkg_df_security.current_emp_id;
 
 create or replace view v_df_document_tracking as
 select d.document_id, d.document_no, d.subject, dt.type_name,
        d.current_status, d.current_assignee_emp_id,
+       ae.employee_code current_assignee_emp_code,
        ae.employee_name current_assignee_name,
        ae.designation_name current_assignee_designation,
        r.step_name current_step_name,
        t.assigned_at pending_since,
        round((cast(systimestamp as date) - cast(t.assigned_at as date)) * 24, 2) elapsed_hours,
        d.creator_emp_id,
+       ce.employee_code creator_emp_code,
        ce.employee_name creator_name,
        d.department_id, coalesce(d.department_code, trim(dep.dept_name)) department_code,
        trim(dep.dept_name) department_name,
@@ -2323,8 +2945,8 @@ select d.document_id, d.document_no, d.subject, dt.type_name,
   left join df_document_route r on r.route_id = d.current_route_id
   left join df_task t on t.route_id = d.current_route_id
        and t.task_type = 'WORKFLOW' and t.status in ('PENDING','WAITING_REVIEW')
-  left join v_df_employee ce on ce.employee_code = upper(d.creator_emp_id)
-  left join v_df_employee ae on ae.employee_code = upper(d.current_assignee_emp_id)
+  left join v_df_employee ce on ce.employee_id = d.creator_emp_id
+  left join v_df_employee ae on ae.employee_id = d.current_assignee_emp_id
   left join company co on co.id = d.company_id
   left join departments dep on dep.id = d.department_id
   left join branch_depo br on br.id = d.unit_id
@@ -2332,74 +2954,85 @@ select d.document_id, d.document_no, d.subject, dt.type_name,
 
 create or replace view v_df_document_timeline as
 select h.action_id, h.document_id, h.action_at, h.action_type,
-       h.action_by_emp_id, by_emp.employee_name action_by_name,
+       h.action_by_emp_id, by_emp.employee_code action_by_emp_code,
+       by_emp.employee_name action_by_name,
        by_emp.designation_name action_by_designation,
-       h.action_to_emp_id, to_emp.employee_name action_to_name,
+       h.action_to_emp_id, to_emp.employee_code action_to_emp_code,
+       to_emp.employee_name action_to_name,
        to_emp.designation_name action_to_designation,
        h.comments,
        h.from_status, h.to_status, r.step_no, r.step_name
   from df_action_history h
   left join df_document_route r on r.route_id = h.route_id
-  left join v_df_employee by_emp on by_emp.employee_code = upper(h.action_by_emp_id)
-  left join v_df_employee to_emp on to_emp.employee_code = upper(h.action_to_emp_id);
+  left join v_df_employee by_emp on by_emp.employee_id = h.action_by_emp_id
+  left join v_df_employee to_emp on to_emp.employee_id = h.action_to_emp_id;
 
 create or replace view v_df_route_status as
 select r.route_id, r.document_id, r.route_version_no, r.step_no, r.step_name, r.step_type,
-       r.action_required, r.assigned_emp_id, e.employee_name assigned_employee_name,
+       r.action_required, r.assigned_emp_id, e.employee_code assigned_emp_code,
+       e.employee_name assigned_employee_name,
        e.designation_name assigned_designation,
        ro.role_code, ro.role_name,
-       r.delegated_from_emp_id, r.status, r.is_final_yn,
+       r.delegated_from_emp_id, de.employee_code delegated_from_emp_code,
+       de.employee_name delegated_from_name,
+       r.status, r.is_final_yn,
        r.started_at, r.completed_at
   from df_document_route r
   join df_document d on d.document_id = r.document_id
                      and r.route_version_no = d.version_no
   left join df_role ro on ro.role_id = r.assigned_role_id
-  left join v_df_employee e on e.employee_code = upper(r.assigned_emp_id);
+  left join v_df_employee e on e.employee_id = r.assigned_emp_id
+  left join v_df_employee de on de.employee_id = r.delegated_from_emp_id;
 
 create or replace view v_df_route_history as
 select r.route_id, r.document_id, r.route_version_no, r.step_no, r.step_name, r.step_type,
-       r.action_required, r.assigned_emp_id, e.employee_name assigned_employee_name,
+       r.action_required, r.assigned_emp_id, e.employee_code assigned_emp_code,
+       e.employee_name assigned_employee_name,
        e.designation_name assigned_designation,
        ro.role_code, ro.role_name,
-       r.delegated_from_emp_id, r.status, r.is_final_yn,
+       r.delegated_from_emp_id, de.employee_code delegated_from_emp_code,
+       de.employee_name delegated_from_name,
+       r.status, r.is_final_yn,
        case when r.route_version_no = d.version_no then 'Y' else 'N' end is_current_version_yn,
        r.started_at, r.completed_at
   from df_document_route r
   join df_document d on d.document_id = r.document_id
   left join df_role ro on ro.role_id = r.assigned_role_id
-  left join v_df_employee e on e.employee_code = upper(r.assigned_emp_id);
+  left join v_df_employee e on e.employee_id = r.assigned_emp_id
+  left join v_df_employee de on de.employee_id = r.delegated_from_emp_id;
 
 create or replace view v_df_received_documents as
 select x.distribution_id, x.document_id, d.document_no, d.subject,
        dt.type_name, x.recipient_type, x.recipient_dept_id,
        coalesce(x.recipient_dept_code, trim(dep.dept_name)) recipient_dept_code,
        trim(dep.dept_name) recipient_dept_name,
-       x.sent_by_emp_id, se.employee_name sent_by_name,
+       x.sent_by_emp_id, se.employee_code sent_by_emp_code,
+       se.employee_name sent_by_name,
        x.sent_at, x.delivery_status,
        x.viewed_at, x.acknowledged_at, x.message
   from df_distribution x
   join df_document d on d.document_id = x.document_id
   join df_document_type dt on dt.type_id = d.type_id
   left join departments dep on dep.id = x.recipient_dept_id
-  left join v_df_employee se on se.employee_code = upper(x.sent_by_emp_id)
+  left join v_df_employee se on se.employee_id = x.sent_by_emp_id
  where (x.recipient_type = 'EMPLOYEE'
-        and upper(x.recipient_emp_id) = pkg_df_security.current_emp_id)
+        and x.recipient_emp_id = pkg_df_security.current_emp_id)
     or (x.recipient_type = 'DEPARTMENT'
         and x.recipient_dept_id = (
             select e.department_id
               from v_df_employee e
-             where e.employee_code = pkg_df_security.current_emp_id));
+             where e.employee_id = pkg_df_security.current_emp_id));
 
 create or replace view v_df_dashboard_counts as
 select
     (select count(*) from df_task where task_type = 'WORKFLOW' and status = 'PENDING'
-      and upper(assigned_to_emp_id) = pkg_df_security.current_emp_id) my_pending,
+      and assigned_to_emp_id = pkg_df_security.current_emp_id) my_pending,
     (select count(*) from df_task where task_type = 'REVIEW' and status = 'PENDING'
-      and upper(assigned_to_emp_id) = pkg_df_security.current_emp_id) review_requests,
+      and assigned_to_emp_id = pkg_df_security.current_emp_id) review_requests,
     (select count(*) from df_document where current_status = 'RETURNED'
-      and upper(current_assignee_emp_id) = pkg_df_security.current_emp_id) returned_documents,
+      and current_assignee_emp_id = pkg_df_security.current_emp_id) returned_documents,
     (select count(*) from df_document where current_status = 'DRAFT'
-      and upper(creator_emp_id) = pkg_df_security.current_emp_id) my_drafts,
+      and creator_emp_id = pkg_df_security.current_emp_id) my_drafts,
     (select count(*) from df_document where current_status = 'APPROVED'
       and approved_at >= trunc(systimestamp)) approved_today
 from dual;
@@ -2654,6 +3287,21 @@ select r.rule_id,
        (select count(*)
           from df_approval_rule_step s
          where s.rule_id = r.rule_id) total_step_count,
+       (select count(*)
+          from df_document_route dr
+          join df_approval_rule_step s on s.rule_step_id = dr.source_id
+         where dr.source_type = 'APPROVAL_RULE'
+           and s.rule_id = r.rule_id) tx_usage_count,
+       case
+           when exists (
+               select 1
+                 from df_document_route dr
+                 join df_approval_rule_step s on s.rule_step_id = dr.source_id
+                where dr.source_type = 'APPROVAL_RULE'
+                  and s.rule_id = r.rule_id
+           ) then 'N'
+           else 'Y'
+       end can_delete_yn,
        r.created_by,
        r.created_at
   from df_approval_rule r
@@ -2687,6 +3335,16 @@ create or replace package pkg_df_approval_rule_api authid definer as
     procedure clone_rule(
         p_source_rule_id in  number,
         p_new_rule_id    out number
+    );
+
+    procedure delete_rule(
+        p_rule_id in number,
+        p_emp_id  in number default null
+    );
+
+    procedure delete_rule_step(
+        p_rule_step_id in number,
+        p_emp_id       in number default null
     );
 
     procedure save_policy_json(
@@ -2789,22 +3447,31 @@ create or replace package body pkg_df_approval_rule_api as
 
     function fmt_actor_label(p_actor_type in varchar2, p_actor_id in varchar2) return varchar2 is
         l_label varchar2(300);
+        l_raw   varchar2(60) := trim(p_actor_id);
     begin
         case p_actor_type
             when 'EMPLOYEE' then
                 begin
-                    select lbl into l_label
-                      from (
-                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
-                              from employees e
-                             where upper(e.emp_id) = upper(p_actor_id)
-                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                                      e.upd_date desc nulls last, e.id desc
-                           )
-                     where rownum = 1;
+                    if regexp_like(l_raw, '^\d+$') then
+                        select trim(e.f_name || ' ' || e.l_name) ||
+                               case when e.emp_id is not null then ' (' || upper(e.emp_id) || ')' end
+                          into l_label
+                          from employees e
+                         where e.id = to_number(l_raw);
+                    else
+                        select lbl into l_label
+                          from (
+                                select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                                  from employees e
+                                 where upper(e.emp_id) = upper(l_raw)
+                                 order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                          e.upd_date desc nulls last, e.id desc
+                               )
+                         where rownum = 1;
+                    end if;
                 exception
                     when no_data_found then
-                        l_label := nvl(p_actor_id, 'Unassigned Employee');
+                        l_label := nvl(l_raw, 'Unassigned Employee');
                 end;
             when 'ROLE' then
                 begin
@@ -3009,15 +3676,33 @@ create or replace package body pkg_df_approval_rule_api as
 
         apex_json.initialize_clob_output;
         apex_json.open_object;
-        apex_json.write('list_url',      l_list_url);
-        apex_json.write('workflows_url', apex_page.get_url(p_page => 109));
-        apex_json.write('steps_url',     apex_page.get_url(p_page => 111));
-        apex_json.write('preview_url',   apex_page.get_url(p_page => 113));
-        apex_json.write('is_edit',       l_is_edit);
+        apex_json.write('list_url',       l_list_url);
+        apex_json.write('workflows_url',  apex_page.get_url(p_page => 109));
+        apex_json.write('steps_url',      apex_page.get_url(p_page => 111));
+        apex_json.write('preview_url',    apex_page.get_url(p_page => 113));
+        apex_json.write('is_edit',        l_is_edit);
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
 
         -- Current Rule
         apex_json.open_object('rule');
         apex_json.write('rule_id', l_rule.rule_id);
+        if l_is_edit then
+            declare
+                l_rule_tx number := 0;
+            begin
+                select count(*)
+                  into l_rule_tx
+                  from df_document_route dr
+                  join df_approval_rule_step s on s.rule_step_id = dr.source_id
+                 where dr.source_type = 'APPROVAL_RULE'
+                   and s.rule_id = l_rule.rule_id;
+                apex_json.write('tx_usage_count', l_rule_tx);
+                apex_json.write('can_delete_yn', case when l_rule_tx = 0 then 'Y' else 'N' end);
+            end;
+        else
+            apex_json.write('tx_usage_count', 0);
+            apex_json.write('can_delete_yn', 'N');
+        end if;
         apex_json.write('type_id', l_type_id);
         apex_json.write('workflow_id', l_rule.workflow_id);
         apex_json.write('rule_name', l_rule.rule_name);
@@ -3108,34 +3793,38 @@ create or replace package body pkg_df_approval_rule_api as
         -- Initial Employees (referenced + first 60 active directly from EMPLOYEES; live search handles larger sets)
         apex_json.open_array('employees');
         for emp in (
-            select employee_code,
+            select employee_id,
+                   max(employee_code) employee_code,
                    max(employee_name) emp_name,
                    min(ord) sort_ord
               from (
-                    select upper(e.emp_id) employee_code,
+                    select e.id employee_id,
+                           upper(e.emp_id) employee_code,
                            trim(e.f_name || ' ' || e.l_name) employee_name,
                            0 ord
                       from employees e
-                     where upper(e.emp_id) in (
-                           select upper(actor_id)
+                     where e.id in (
+                           select actor_emp_id
                              from df_approval_rule_step
                             where rule_id = l_rule.rule_id
                               and actor_type = 'EMPLOYEE'
+                              and actor_emp_id is not null
                      )
                     union all
-                    select upper(e.emp_id) employee_code,
+                    select e.id employee_id,
+                           upper(e.emp_id) employee_code,
                            trim(e.f_name || ' ' || e.l_name) employee_name,
                            1 ord
                       from employees e
                      where nvl(e.status, 0) = 1
-                       and e.emp_id is not null
                        and rownum <= 60
                    )
-             group by employee_code
+             group by employee_id
              order by sort_ord, emp_name
         ) loop
             apex_json.open_object;
-            apex_json.write('code', emp.employee_code);
+            apex_json.write('id',   emp.employee_id);
+            apex_json.write('code', nvl(emp.employee_code, to_char(emp.employee_id)));
             apex_json.write('name', emp.emp_name);
             apex_json.close_object;
         end loop;
@@ -3306,11 +3995,11 @@ create or replace package body pkg_df_approval_rule_api as
         ) returning rule_id into p_new_rule_id;
 
         insert into df_approval_rule_step (
-            rule_id, step_no, step_name, actor_type, actor_id,
+            rule_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
             action_required, approval_limit,
             can_review_yn, can_return_yn, can_reject_yn, active_yn
         )
-        select p_new_rule_id, step_no, step_name, actor_type, actor_id,
+        select p_new_rule_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
                action_required, approval_limit,
                can_review_yn, can_return_yn, can_reject_yn, active_yn
           from df_approval_rule_step
@@ -3320,6 +4009,108 @@ create or replace package body pkg_df_approval_rule_api as
             rollback to sp_clone_rule;
             raise;
     end clone_rule;
+
+    procedure delete_rule(
+        p_rule_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_name    df_approval_rule.rule_name%type;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_delete_rule;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete approval policies');
+        l_started := true;
+
+        if p_rule_id is null then
+            raise_application_error(-20124, 'Approval policy ID is required.');
+        end if;
+
+        begin
+            select rule_name
+              into l_name
+              from df_approval_rule
+             where rule_id = p_rule_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20121, 'Approval policy not found.');
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+          join df_approval_rule_step s on s.rule_step_id = dr.source_id
+         where dr.source_type = 'APPROVAL_RULE'
+           and s.rule_id = p_rule_id;
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20125,
+                'Cannot delete approval policy "' || l_name || '" because ' || l_tx_cnt ||
+                ' document route transaction(s) reference its steps. Deactivate it instead.');
+        end if;
+
+        delete from df_approval_rule_step where rule_id = p_rule_id;
+        delete from df_approval_rule where rule_id = p_rule_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_rule;
+            raise;
+    end delete_rule;
+
+    procedure delete_rule_step(
+        p_rule_step_id in number,
+        p_emp_id       in number default null
+    ) is
+        l_rule_id   number;
+        l_step_name df_approval_rule_step.step_name%type;
+        l_tx_cnt    number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_delete_rule_step;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete approval policy steps');
+        l_started := true;
+
+        begin
+            select rule_id, step_name
+              into l_rule_id, l_step_name
+              from df_approval_rule_step
+             where rule_step_id = p_rule_step_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20126, 'Approval policy step not found.');
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+         where dr.source_type = 'APPROVAL_RULE'
+           and dr.source_id = p_rule_step_id;
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20127,
+                'Cannot delete approval step "' || l_step_name || '" because ' || l_tx_cnt ||
+                ' document route transaction(s) reference it. Set it Inactive instead.');
+        end if;
+
+        delete from df_approval_rule_step where rule_step_id = p_rule_step_id;
+        validate_policy_and_ladder(l_rule_id);
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_rule_step;
+            raise;
+    end delete_rule_step;
 
     procedure save_policy_json(
         p_payload in  clob,
@@ -3358,6 +4149,7 @@ create or replace package body pkg_df_approval_rule_api as
         l_step_name   varchar2(150);
         l_actor_type  varchar2(30);
         l_actor_id    varchar2(60);
+        l_actor_emp_id number;
         l_action_req  varchar2(20);
         l_limit       number;
         l_can_rev     varchar2(1);
@@ -3478,8 +4270,19 @@ create or replace package body pkg_df_approval_rule_api as
                 end if;
             end loop;
 
-            for old_s in (select rule_step_id from df_approval_rule_step where rule_id = l_rule_id) loop
+            for old_s in (select rule_step_id, step_name from df_approval_rule_step where rule_id = l_rule_id) loop
                 if not l_keep_ids.exists(to_char(old_s.rule_step_id)) then
+                    pkg_df_security.assert_super_admin(p_action => 'delete saved approval policy steps');
+                    select count(*)
+                      into l_cnt
+                      from df_document_route dr
+                     where dr.source_type = 'APPROVAL_RULE'
+                       and dr.source_id = old_s.rule_step_id;
+                    if l_cnt > 0 then
+                        raise_application_error(-20127,
+                            'Cannot delete approval step "' || old_s.step_name || '" because ' || l_cnt ||
+                            ' document route transaction(s) reference it. Uncheck Active instead.');
+                    end if;
                     delete from df_approval_rule_step where rule_step_id = old_s.rule_step_id;
                 end if;
             end loop;
@@ -3519,6 +4322,7 @@ create or replace package body pkg_df_approval_rule_api as
                     raise_application_error(-20139, 'Approval Ceiling on Step #' || l_step_no || ' cannot be negative.');
                 end if;
 
+                l_actor_emp_id := null;
                 if l_actor_type = 'ROLE' then
                     if l_actor_id is null then
                         raise_application_error(-20140, 'Step #' || l_step_no || ' (ROLE) requires selecting a Role.');
@@ -3528,18 +4332,37 @@ create or replace package body pkg_df_approval_rule_api as
                         raise_application_error(-20141, 'Role "' || l_actor_id || '" on Step #' || l_step_no || ' does not exist.');
                     end if;
                 elsif l_actor_type = 'EMPLOYEE' then
-                    if l_actor_id is null then
-                        raise_application_error(-20142, 'Step #' || l_step_no || ' (EMPLOYEE) requires selecting an Employee.');
+                    l_actor_emp_id := json_num(l_step_obj, 'actor_emp_id', 'Employee ID');
+                    if l_actor_emp_id is null and l_actor_id is not null then
+                        if regexp_like(l_actor_id, '^\d+$') then
+                            l_actor_emp_id := to_number(l_actor_id);
+                        else
+                            begin
+                                select e.id into l_actor_emp_id
+                                  from employees e
+                                 where upper(e.emp_id) = upper(l_actor_id)
+                                   and nvl(e.status, 0) = 1
+                                   and rownum = 1;
+                            exception
+                                when no_data_found then
+                                    l_actor_emp_id := null;
+                            end;
+                        end if;
+                    end if;
+                    if l_actor_emp_id is null then
+                        raise_application_error(-20142, 'Step #' || l_step_no || ' (EMPLOYEE) requires selecting an active Employee.');
                     end if;
                     select count(*) into l_cnt
                       from employees e
-                     where upper(e.emp_id) = l_actor_id
+                     where e.id = l_actor_emp_id
                        and nvl(e.status, 0) = 1;
                     if l_cnt = 0 then
-                        raise_application_error(-20143, 'Employee "' || l_actor_id || '" on Step #' || l_step_no || ' is missing or inactive.');
+                        raise_application_error(-20143, 'Employee ID "' || l_actor_emp_id || '" on Step #' || l_step_no || ' is missing or inactive.');
                     end if;
+                    l_actor_id := to_char(l_actor_emp_id);
                 else
                     l_actor_id := null;
+                    l_actor_emp_id := null;
                 end if;
 
                 if l_step_id is not null then
@@ -3548,6 +4371,7 @@ create or replace package body pkg_df_approval_rule_api as
                            step_name       = l_step_name,
                            actor_type      = l_actor_type,
                            actor_id        = l_actor_id,
+                           actor_emp_id    = l_actor_emp_id,
                            action_required = l_action_req,
                            approval_limit  = l_limit,
                            can_review_yn   = l_can_rev,
@@ -3559,22 +4383,22 @@ create or replace package body pkg_df_approval_rule_api as
 
                     if sql%rowcount = 0 then
                         insert into df_approval_rule_step (
-                            rule_id, step_no, step_name, actor_type, actor_id,
+                            rule_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
                             action_required, approval_limit,
                             can_review_yn, can_return_yn, can_reject_yn, active_yn
                         ) values (
-                            l_rule_id, l_step_no, l_step_name, l_actor_type, l_actor_id,
+                            l_rule_id, l_step_no, l_step_name, l_actor_type, l_actor_id, l_actor_emp_id,
                             l_action_req, l_limit,
                             l_can_rev, l_can_ret, l_can_rej, l_step_act
                         );
                     end if;
                 else
                     insert into df_approval_rule_step (
-                        rule_id, step_no, step_name, actor_type, actor_id,
+                        rule_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
                         action_required, approval_limit,
                         can_review_yn, can_return_yn, can_reject_yn, active_yn
                     ) values (
-                        l_rule_id, l_step_no, l_step_name, l_actor_type, l_actor_id,
+                        l_rule_id, l_step_no, l_step_name, l_actor_type, l_actor_id, l_actor_emp_id,
                         l_action_req, l_limit,
                         l_can_rev, l_can_ret, l_can_rej, l_step_act
                     );
@@ -3598,28 +4422,37 @@ create or replace package body pkg_df_approval_rule_api as
     -- JSON Array Writers (used by both bootstrap and AJAX callbacks)
     -- -------------------------------------------------------------------------
     procedure write_steps_json(p_rule_id in number) is
+        l_eff_actor varchar2(60);
     begin
         for s in (
-            select rule_step_id, step_no, step_name, actor_type, actor_id,
+            select rule_step_id, step_no, step_name, actor_type, actor_id, actor_emp_id,
                    action_required, approval_limit,
-                   can_review_yn, can_return_yn, can_reject_yn, active_yn
-              from df_approval_rule_step
+                   can_review_yn, can_return_yn, can_reject_yn, active_yn,
+                   (select count(*)
+                      from df_document_route dr
+                     where dr.source_type = 'APPROVAL_RULE'
+                       and dr.source_id = rs.rule_step_id) tx_usage_count
+              from df_approval_rule_step rs
              where rule_id = p_rule_id
              order by step_no
         ) loop
+            l_eff_actor := case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end;
             apex_json.open_object;
             apex_json.write('rule_step_id', s.rule_step_id);
             apex_json.write('step_no', s.step_no);
             apex_json.write('step_name', s.step_name);
             apex_json.write('actor_type', s.actor_type);
-            apex_json.write('actor_id', s.actor_id);
-            apex_json.write('actor_label', fmt_actor_label(s.actor_type, s.actor_id));
+            apex_json.write('actor_id', l_eff_actor);
+            apex_json.write('actor_emp_id', s.actor_emp_id);
+            apex_json.write('actor_label', fmt_actor_label(s.actor_type, l_eff_actor));
             apex_json.write('action_required', s.action_required);
             apex_json.write('approval_limit', s.approval_limit);
             apex_json.write('can_review_yn', s.can_review_yn);
             apex_json.write('can_return_yn', s.can_return_yn);
             apex_json.write('can_reject_yn', s.can_reject_yn);
             apex_json.write('active_yn', s.active_yn);
+            apex_json.write('tx_usage_count', s.tx_usage_count);
+            apex_json.write('can_delete_yn', case when s.tx_usage_count = 0 then 'Y' else 'N' end);
             apex_json.close_object;
         end loop;
     end write_steps_json;
@@ -3628,51 +4461,48 @@ create or replace package body pkg_df_approval_rule_api as
         l_q varchar2(200) := upper(trim(p_query));
     begin
         for e in (
-            select emp_code, employee_name, designation_name
-              from (
-                    select upper(emp.emp_id) emp_code,
-                           trim(emp.f_name || ' ' || emp.l_name) employee_name,
-                           trim(des.designation) designation_name,
-                           row_number() over (
-                               partition by upper(emp.emp_id)
-                               order by emp.upd_date desc nulls last, emp.id desc
-                           ) rn
-                      from employees emp
-                      left join designations des on des.id = emp.desig_id
-                     where nvl(emp.status, 0) = 1
-                       and emp.emp_id is not null
-                       and (l_q is null
-                            or upper(emp.emp_id) like '%' || l_q || '%'
-                            or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
-                            or upper(nvl(des.designation, ' ')) like '%' || l_q || '%')
-                   )
-             where rn = 1
-             order by case when emp_code like l_q || '%' then 0 else 1 end,
-                      employee_name
+            select emp.id employee_id,
+                   upper(emp.emp_id) emp_code,
+                   trim(emp.f_name || ' ' || emp.l_name) employee_name,
+                   trim(des.designation) designation_name
+              from employees emp
+              left join designations des on des.id = emp.desig_id
+             where nvl(emp.status, 0) = 1
+               and (l_q is null
+                    or to_char(emp.id) = l_q
+                    or upper(emp.emp_id) like '%' || l_q || '%'
+                    or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
+                    or upper(nvl(des.designation, ' ')) like '%' || l_q || '%')
+             order by case when upper(emp.emp_id) like l_q || '%' then 0 else 1 end,
+                      trim(emp.f_name || ' ' || emp.l_name),
+                      emp.id
              fetch first 30 rows only
         ) loop
             apex_json.open_object;
-            apex_json.write('code', e.emp_code);
+            apex_json.write('id',   e.employee_id);
+            apex_json.write('code', nvl(e.emp_code, to_char(e.employee_id)));
             apex_json.write('name', e.employee_name || case when e.designation_name is not null then ' - ' || e.designation_name end);
             apex_json.close_object;
         end loop;
     end write_employee_search_json;
 
     procedure write_workflow_context_json(p_workflow_id in number) is
+        l_eff_actor varchar2(60);
     begin
         for ws in (
-            select step_no, step_name, step_type, actor_type, actor_id, action_required
+            select step_no, step_name, step_type, actor_type, actor_id, actor_emp_id, action_required
               from df_workflow_step
              where workflow_id = p_workflow_id
                and active_yn = 'Y'
              order by step_no
         ) loop
+            l_eff_actor := case when ws.actor_type = 'EMPLOYEE' then coalesce(to_char(ws.actor_emp_id), ws.actor_id) else ws.actor_id end;
             apex_json.open_object;
             apex_json.write('step_no', ws.step_no);
             apex_json.write('step_name', ws.step_name);
             apex_json.write('step_type', ws.step_type);
             apex_json.write('actor_type', ws.actor_type);
-            apex_json.write('actor_label', fmt_actor_label(ws.actor_type, ws.actor_id));
+            apex_json.write('actor_label', fmt_actor_label(ws.actor_type, l_eff_actor));
             apex_json.write('action_required', ws.action_required);
             apex_json.close_object;
         end loop;
@@ -3763,8 +4593,26 @@ select w.workflow_id,
          where r.workflow_id = w.workflow_id
            and r.active_yn = 'Y') active_rule_count,
        (select count(*)
+          from df_approval_rule r
+         where r.workflow_id = w.workflow_id) total_rule_count,
+       (select count(*)
           from df_document d
          where d.workflow_id = w.workflow_id) document_count,
+       (select count(*)
+          from df_document_route dr
+          join df_workflow_step s on s.step_id = dr.source_id
+         where dr.source_type = 'WORKFLOW_STEP'
+           and s.workflow_id = w.workflow_id) route_usage_count,
+       case
+           when exists (select 1 from df_document d where d.workflow_id = w.workflow_id)
+             or exists (select 1 from df_approval_rule r where r.workflow_id = w.workflow_id)
+             or exists (select 1 from df_document_route dr
+                          join df_workflow_step s on s.step_id = dr.source_id
+                         where dr.source_type = 'WORKFLOW_STEP'
+                           and s.workflow_id = w.workflow_id)
+           then 'N'
+           else 'Y'
+       end can_delete_yn,
        w.created_by,
        w.created_at
   from df_workflow w
@@ -3806,6 +4654,11 @@ create or replace package pkg_df_workflow_api authid definer as
         p_source_workflow_id in  number,
         p_copy_steps_yn      in  varchar2 default 'Y',
         p_new_workflow_id    out number
+    );
+
+    procedure delete_workflow(
+        p_workflow_id in number,
+        p_emp_id      in number default null
     );
 end pkg_df_workflow_api;
 /
@@ -3886,22 +4739,31 @@ create or replace package body pkg_df_workflow_api as
     -- -------------------------------------------------------------------------
     function fmt_actor_label(p_actor_type in varchar2, p_actor_id in varchar2) return varchar2 is
         l_label varchar2(300);
+        l_raw   varchar2(60) := trim(p_actor_id);
     begin
         case p_actor_type
             when 'EMPLOYEE' then
                 begin
-                    select lbl into l_label
-                      from (
-                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
-                              from employees e
-                             where upper(e.emp_id) = upper(p_actor_id)
-                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                                      e.upd_date desc nulls last, e.id desc
-                           )
-                     where rownum = 1;
+                    if regexp_like(l_raw, '^\d+$') then
+                        select trim(e.f_name || ' ' || e.l_name) ||
+                               case when e.emp_id is not null then ' (' || upper(e.emp_id) || ')' end
+                          into l_label
+                          from employees e
+                         where e.id = to_number(l_raw);
+                    else
+                        select lbl into l_label
+                          from (
+                                select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                                  from employees e
+                                 where upper(e.emp_id) = upper(l_raw)
+                                 order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                          e.upd_date desc nulls last, e.id desc
+                               )
+                         where rownum = 1;
+                    end if;
                 exception
                     when no_data_found then
-                        l_label := nvl(p_actor_id, 'Unassigned Employee');
+                        l_label := nvl(l_raw, 'Unassigned Employee');
                 end;
             when 'ROLE' then
                 begin
@@ -3938,10 +4800,11 @@ create or replace package body pkg_df_workflow_api as
     -- Internal JSON writer for a single workflow's steps
     -- -------------------------------------------------------------------------
     procedure write_steps_array(p_workflow_id in number) is
+        l_eff_actor varchar2(60);
     begin
         apex_json.open_array('steps');
         for s in (
-            select step_id, step_no, step_name, step_type, actor_type, actor_id,
+            select step_id, step_no, step_name, step_type, actor_type, actor_id, actor_emp_id,
                    action_required, mandatory_yn, can_review_yn, can_return_yn,
                    can_reject_yn, active_yn,
                    (select count(*)
@@ -3952,14 +4815,16 @@ create or replace package body pkg_df_workflow_api as
              where s.workflow_id = p_workflow_id
              order by s.step_no
         ) loop
+            l_eff_actor := case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end;
             apex_json.open_object;
             apex_json.write('step_id', s.step_id);
             apex_json.write('step_no', s.step_no);
             apex_json.write('step_name', s.step_name);
             apex_json.write('step_type', s.step_type);
             apex_json.write('actor_type', s.actor_type);
-            apex_json.write('actor_id', s.actor_id);
-            apex_json.write('actor_label', fmt_actor_label(s.actor_type, s.actor_id));
+            apex_json.write('actor_id', l_eff_actor);
+            apex_json.write('actor_emp_id', s.actor_emp_id);
+            apex_json.write('actor_label', fmt_actor_label(s.actor_type, l_eff_actor));
             apex_json.write('action_required', s.action_required);
             apex_json.write('mandatory_yn', s.mandatory_yn);
             apex_json.write('can_review_yn', s.can_review_yn);
@@ -4009,7 +4874,10 @@ create or replace package body pkg_df_workflow_api as
         apex_json.write('active_step_count', p_rec.active_step_count);
         apex_json.write('total_step_count', p_rec.total_step_count);
         apex_json.write('active_rule_count', p_rec.active_rule_count);
+        apex_json.write('total_rule_count', p_rec.total_rule_count);
         apex_json.write('document_count', p_rec.document_count);
+        apex_json.write('route_usage_count', p_rec.route_usage_count);
+        apex_json.write('can_delete_yn', p_rec.can_delete_yn);
         apex_json.write('created_by', p_rec.created_by);
         apex_json.write('created_at', to_char(p_rec.created_at, 'DD-Mon-YYYY HH24:MI'));
         apex_json.write('steps_url',
@@ -4160,6 +5028,8 @@ create or replace package body pkg_df_workflow_api as
                count(distinct case when effective_status = 'CURRENT' then type_id end)
           into l_total, l_current, l_inactive, l_types
           from v_df_workflow_admin;
+
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
 
         apex_json.open_object('kpis');
         apex_json.write('total', l_total);
@@ -4566,12 +5436,12 @@ create or replace package body pkg_df_workflow_api as
             ) loop
                 insert into df_workflow_step (
                     workflow_id, step_no, step_name, step_type,
-                    actor_type, actor_id, action_required,
+                    actor_type, actor_id, actor_emp_id, action_required,
                     mandatory_yn, can_review_yn, can_return_yn,
                     can_reject_yn, active_yn, created_by
                 ) values (
                     p_new_workflow_id, s.step_no, s.step_name, s.step_type,
-                    s.actor_type, s.actor_id, s.action_required,
+                    s.actor_type, s.actor_id, s.actor_emp_id, s.action_required,
                     s.mandatory_yn, s.can_review_yn, s.can_return_yn,
                     s.can_reject_yn, s.active_yn, l_app_user
                 ) returning step_id into l_new_step_id;
@@ -4591,6 +5461,80 @@ create or replace package body pkg_df_workflow_api as
             rollback to sp_new_version;
             raise;
     end create_new_version;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Workflow (Only When No Documents/Rules/Routes Exist)
+    -- -------------------------------------------------------------------------
+    procedure delete_workflow(
+        p_workflow_id in number,
+        p_emp_id      in number default null
+    ) is
+        l_code      df_workflow.workflow_code%type;
+        l_ver       df_workflow.version_no%type;
+        l_doc_cnt   number;
+        l_rule_cnt  number;
+        l_route_cnt number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_delete_workflow;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete workflows');
+        l_started := true;
+
+        if p_workflow_id is null then
+            raise_application_error(-20260, 'Workflow ID is required.');
+        end if;
+
+        begin
+            select workflow_code, version_no
+              into l_code, l_ver
+              from df_workflow
+             where workflow_id = p_workflow_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20241, 'Workflow not found.');
+        end;
+
+        select count(*) into l_doc_cnt from df_document where workflow_id = p_workflow_id;
+        if l_doc_cnt > 0 then
+            raise_application_error(-20261,
+                'Cannot delete workflow "' || l_code || ' v' || l_ver || '" because ' || l_doc_cnt ||
+                ' document transaction(s) reference it. Deactivate it instead.');
+        end if;
+
+        select count(*)
+          into l_route_cnt
+          from df_document_route dr
+          join df_workflow_step s on s.step_id = dr.source_id
+         where dr.source_type = 'WORKFLOW_STEP'
+           and s.workflow_id = p_workflow_id;
+        if l_route_cnt > 0 then
+            raise_application_error(-20262,
+                'Cannot delete workflow "' || l_code || ' v' || l_ver || '" because ' || l_route_cnt ||
+                ' document route transaction(s) reference its steps. Deactivate it instead.');
+        end if;
+
+        select count(*) into l_rule_cnt from df_approval_rule where workflow_id = p_workflow_id;
+        if l_rule_cnt > 0 then
+            raise_application_error(-20263,
+                'Cannot delete workflow "' || l_code || ' v' || l_ver || '" because ' || l_rule_cnt ||
+                ' approval policy rule(s) are linked to it. Delete unused policies first.');
+        end if;
+
+        delete from df_workflow_condition
+         where step_id in (select step_id from df_workflow_step where workflow_id = p_workflow_id);
+        delete from df_workflow_step where workflow_id = p_workflow_id;
+        delete from df_workflow where workflow_id = p_workflow_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_workflow;
+            raise;
+    end delete_workflow;
 
 end pkg_df_workflow_api;
 /
@@ -4630,6 +5574,7 @@ select s.step_id,
        s.step_type,
        s.actor_type,
        s.actor_id,
+       s.actor_emp_id,
        s.action_required,
        s.mandatory_yn,
        s.can_review_yn,
@@ -4643,6 +5588,19 @@ select s.step_id,
        (select count(*)
           from df_workflow_condition c
          where c.step_id = s.step_id) total_condition_count,
+       (select count(*)
+          from df_document_route dr
+         where dr.source_type = 'WORKFLOW_STEP'
+           and dr.source_id = s.step_id) route_usage_count,
+       case
+           when exists (
+               select 1
+                 from df_document_route dr
+                where dr.source_type = 'WORKFLOW_STEP'
+                  and dr.source_id = s.step_id
+           ) then 'N'
+           else 'Y'
+       end can_delete_yn,
        s.created_by,
        s.created_at
   from df_workflow_step s
@@ -4665,6 +5623,11 @@ create or replace package pkg_df_step_preview_api authid definer as
     procedure save_workflow_steps_json(
         p_payload     in  clob,
         p_workflow_id out number
+    );
+
+    procedure delete_workflow_step(
+        p_step_id in number,
+        p_emp_id  in number default null
     );
 
     -- Page 113 (Route Preview and Live Simulator)
@@ -4733,22 +5696,31 @@ create or replace package body pkg_df_step_preview_api as
 
     function fmt_actor_label(p_actor_type in varchar2, p_actor_id in varchar2) return varchar2 is
         l_label varchar2(300);
+        l_raw   varchar2(60) := trim(p_actor_id);
     begin
         case upper(nvl(p_actor_type, ''))
             when 'EMPLOYEE' then
                 begin
-                    select lbl into l_label
-                      from (
-                            select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
-                              from employees e
-                             where upper(e.emp_id) = upper(p_actor_id)
-                             order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                                      e.upd_date desc nulls last, e.id desc
-                           )
-                     where rownum = 1;
+                    if regexp_like(l_raw, '^\d+$') then
+                        select trim(e.f_name || ' ' || e.l_name) ||
+                               case when e.emp_id is not null then ' (' || upper(e.emp_id) || ')' end
+                          into l_label
+                          from employees e
+                         where e.id = to_number(l_raw);
+                    else
+                        select lbl into l_label
+                          from (
+                                select trim(e.f_name || ' ' || e.l_name) || ' (' || upper(e.emp_id) || ')' lbl
+                                  from employees e
+                                 where upper(e.emp_id) = upper(l_raw)
+                                 order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
+                                          e.upd_date desc nulls last, e.id desc
+                               )
+                         where rownum = 1;
+                    end if;
                 exception
                     when no_data_found then
-                        l_label := nvl(p_actor_id, 'Unassigned Employee');
+                        l_label := nvl(l_raw, 'Unassigned Employee');
                 end;
             when 'ROLE' then
                 begin
@@ -4790,7 +5762,8 @@ create or replace package body pkg_df_step_preview_api as
         apex_json.open_array('items');
         if l_term is null then
             for r in (
-                select upper(e.emp_id) employee_code,
+                select e.id employee_id,
+                       upper(e.emp_id) employee_code,
                        trim(e.f_name || ' ' || e.l_name) employee_name,
                        trim(des.designation) designation_name,
                        trim(dep.dept_name) department_name,
@@ -4800,15 +5773,15 @@ create or replace package body pkg_df_step_preview_api as
                   left join designations des on des.id = e.desig_id
                   left join departments dep on dep.id = e.dept_id
                  where nvl(e.status, 0) = 1
-                   and e.emp_id is not null
                    and rownum <= 25
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',             r.employee_code);
+                apex_json.write('id',               r.employee_id);
+                apex_json.write('code',             nvl(r.employee_code, to_char(r.employee_id)));
                 apex_json.write('name',             r.employee_name);
                 apex_json.write('designation_name', r.designation_name);
                 apex_json.write('department_name',  r.department_name);
-                apex_json.write('label',            r.employee_name || ' (' || r.employee_code || ')' ||
+                apex_json.write('label',            r.employee_name || ' (' || nvl(r.employee_code, to_char(r.employee_id)) || ')' ||
                                                     case when r.designation_name is not null
                                                          then ' - ' || r.designation_name end);
                 apex_json.write('email',            r.email);
@@ -4820,7 +5793,8 @@ create or replace package body pkg_df_step_preview_api as
             end loop;
         else
             for r in (
-                select upper(e.emp_id) employee_code,
+                select e.id employee_id,
+                       upper(e.emp_id) employee_code,
                        trim(e.f_name || ' ' || e.l_name) employee_name,
                        trim(des.designation) designation_name,
                        trim(dep.dept_name) department_name,
@@ -4830,24 +5804,25 @@ create or replace package body pkg_df_step_preview_api as
                   left join designations des on des.id = e.desig_id
                   left join departments dep on dep.id = e.dept_id
                  where nvl(e.status, 0) = 1
-                   and e.emp_id is not null
-                   and (upper(e.emp_id) like '%' || l_term || '%'
+                   and (to_char(e.id) = l_term
+                        or upper(e.emp_id) like '%' || l_term || '%'
                         or upper(e.f_name || ' ' || e.l_name) like '%' || l_term || '%'
                         or upper(nvl(des.designation, '')) like '%' || l_term || '%'
                         or upper(nvl(dep.dept_name, '')) like '%' || l_term || '%'
                         or upper(nvl(e.email, '')) like '%' || l_term || '%')
-                 order by case when upper(e.emp_id) = l_term then 0
+                 order by case when upper(e.emp_id) = l_term or to_char(e.id) = l_term then 0
                                when upper(e.emp_id) like l_term || '%' then 1
                                else 2 end,
-                          e.f_name, e.l_name
+                          e.f_name, e.l_name, e.id
                  fetch first 25 rows only
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',             r.employee_code);
+                apex_json.write('id',               r.employee_id);
+                apex_json.write('code',             nvl(r.employee_code, to_char(r.employee_id)));
                 apex_json.write('name',             r.employee_name);
                 apex_json.write('designation_name', r.designation_name);
                 apex_json.write('department_name',  r.department_name);
-                apex_json.write('label',            r.employee_name || ' (' || r.employee_code || ')' ||
+                apex_json.write('label',            r.employee_name || ' (' || nvl(r.employee_code, to_char(r.employee_id)) || ')' ||
                                                     case when r.designation_name is not null
                                                          then ' - ' || r.designation_name end);
                 apex_json.write('email',            r.email);
@@ -4867,6 +5842,8 @@ create or replace package body pkg_df_step_preview_api as
     procedure write_workflow_steps_payload(p_workflow_id in number) is
         l_wf v_df_workflow_admin%rowtype;
     begin
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
+
         if p_workflow_id is null then
             apex_json.write('workflow', cast(null as varchar2));
             apex_json.open_array('steps');
@@ -4915,49 +5892,62 @@ create or replace package body pkg_df_step_preview_api as
         -- Steps with nested conditions
         apex_json.open_array('steps');
         for s in (
-            select step_id, step_no, step_name, step_type, actor_type, actor_id,
+            select step_id, step_no, step_name, step_type, actor_type, actor_id, actor_emp_id,
                    action_required, mandatory_yn, can_review_yn, can_return_yn,
-                   can_reject_yn, active_yn
-              from df_workflow_step
+                   can_reject_yn, active_yn,
+                   (select count(*)
+                      from df_document_route dr
+                     where dr.source_type = 'WORKFLOW_STEP'
+                       and dr.source_id = ws.step_id) tx_usage_count
+              from df_workflow_step ws
              where workflow_id = p_workflow_id
              order by step_no, step_id
         ) loop
-            apex_json.open_object;
-            apex_json.write('step_id',         s.step_id);
-            apex_json.write('step_no',         s.step_no);
-            apex_json.write('step_name',       s.step_name);
-            apex_json.write('step_type',       s.step_type);
-            apex_json.write('actor_type',      s.actor_type);
-            apex_json.write('actor_id',        s.actor_id);
-            apex_json.write('actor_label',     fmt_actor_label(s.actor_type, s.actor_id));
-            apex_json.write('action_required', s.action_required);
-            apex_json.write('mandatory_yn',    s.mandatory_yn);
-            apex_json.write('can_review_yn',   s.can_review_yn);
-            apex_json.write('can_return_yn',   s.can_return_yn);
-            apex_json.write('can_reject_yn',   s.can_reject_yn);
-            apex_json.write('active_yn',       s.active_yn);
-
-            apex_json.open_array('conditions');
-            for c in (
-                select condition_id, condition_no, field_name, operator_code,
-                       value1, value2, active_yn
-                  from df_workflow_condition
-                 where step_id = s.step_id
-                 order by condition_no, condition_id
-            ) loop
+            declare
+                l_eff_actor varchar2(60) := case when s.actor_type = 'EMPLOYEE'
+                    then coalesce(to_char(s.actor_emp_id), s.actor_id)
+                    else s.actor_id end;
+            begin
                 apex_json.open_object;
-                apex_json.write('condition_id',  c.condition_id);
-                apex_json.write('condition_no',  c.condition_no);
-                apex_json.write('field_name',    c.field_name);
-                apex_json.write('operator_code', c.operator_code);
-                apex_json.write('value1',        c.value1);
-                apex_json.write('value2',        c.value2);
-                apex_json.write('active_yn',     c.active_yn);
-                apex_json.close_object;
-            end loop;
-            apex_json.close_array;
+                apex_json.write('step_id',         s.step_id);
+                apex_json.write('step_no',         s.step_no);
+                apex_json.write('step_name',       s.step_name);
+                apex_json.write('step_type',       s.step_type);
+                apex_json.write('actor_type',      s.actor_type);
+                apex_json.write('actor_id',        l_eff_actor);
+                apex_json.write('actor_emp_id',    s.actor_emp_id);
+                apex_json.write('actor_label',     fmt_actor_label(s.actor_type, l_eff_actor));
+                apex_json.write('action_required', s.action_required);
+                apex_json.write('mandatory_yn',    s.mandatory_yn);
+                apex_json.write('can_review_yn',   s.can_review_yn);
+                apex_json.write('can_return_yn',   s.can_return_yn);
+                apex_json.write('can_reject_yn',   s.can_reject_yn);
+                apex_json.write('active_yn',       s.active_yn);
+                apex_json.write('tx_usage_count',  s.tx_usage_count);
+                apex_json.write('can_delete_yn',   case when s.tx_usage_count = 0 then 'Y' else 'N' end);
 
-            apex_json.close_object;
+                apex_json.open_array('conditions');
+                for c in (
+                    select condition_id, condition_no, field_name, operator_code,
+                           value1, value2, active_yn
+                      from df_workflow_condition
+                     where step_id = s.step_id
+                     order by condition_no, condition_id
+                ) loop
+                    apex_json.open_object;
+                    apex_json.write('condition_id',  c.condition_id);
+                    apex_json.write('condition_no',  c.condition_no);
+                    apex_json.write('field_name',    c.field_name);
+                    apex_json.write('operator_code', c.operator_code);
+                    apex_json.write('value1',        c.value1);
+                    apex_json.write('value2',        c.value2);
+                    apex_json.write('active_yn',     c.active_yn);
+                    apex_json.close_object;
+                end loop;
+                apex_json.close_array;
+
+                apex_json.close_object;
+            end;
         end loop;
         apex_json.close_array;
 
@@ -5121,6 +6111,7 @@ create or replace package body pkg_df_step_preview_api as
         l_step_type    varchar2(20);
         l_actor_type   varchar2(30);
         l_actor_id     varchar2(60);
+        l_actor_emp_id number;
         l_action_req   varchar2(20);
         l_mandatory    varchar2(1);
         l_can_rev      varchar2(1);
@@ -5128,6 +6119,7 @@ create or replace package body pkg_df_step_preview_api as
         l_can_rej      varchar2(1);
         l_active_yn    varchar2(1);
 
+        l_cond_id      number;
         l_cond_no      number;
         l_field_name   varchar2(30);
         l_op_code      varchar2(10);
@@ -5136,11 +6128,13 @@ create or replace package body pkg_df_step_preview_api as
         l_cond_active  varchar2(1);
         l_num_check    number;
         l_valid_cnt    number;
+        l_tx_cnt       number;
         l_collision    varchar2(400);
 
         type t_num_set is table of boolean index by pls_integer;
         l_seen_nos     t_num_set;
         l_kept_ids     t_num_set;
+        l_kept_cids    t_num_set;
         l_kept_count   pls_integer := 0;
     begin
         savepoint sp_save_wf_steps;
@@ -5207,26 +6201,49 @@ create or replace package body pkg_df_step_preview_api as
                     raise_application_error(-20318, 'Step ' || l_step_no || ': Action Required must be FORWARD, RECOMMEND, or APPROVE.');
                 end if;
 
+                l_actor_emp_id := null;
                 if l_actor_type in ('EMPLOYEE', 'ROLE') then
-                    if l_actor_id is null then
-                        raise_application_error(-20319, 'Step ' || l_step_no || ': ' || l_actor_type || ' requires selecting an Actor.');
-                    end if;
                     if l_actor_type = 'ROLE' then
+                        if l_actor_id is null then
+                            raise_application_error(-20319, 'Step ' || l_step_no || ': ROLE requires selecting an Actor.');
+                        end if;
                         select count(*) into l_valid_cnt from df_role where upper(role_code) = l_actor_id;
                         if l_valid_cnt = 0 then
                             raise_application_error(-20320, 'Step ' || l_step_no || ': Role "' || l_actor_id || '" does not exist.');
                         end if;
                     else
+                        l_actor_emp_id := json_num(l_st, 'actor_emp_id', 'Step ' || l_step_no || ' Employee ID');
+                        if l_actor_emp_id is null and l_actor_id is not null then
+                            if regexp_like(l_actor_id, '^\d+$') then
+                                l_actor_emp_id := to_number(l_actor_id);
+                            else
+                                begin
+                                    select e.id into l_actor_emp_id
+                                      from employees e
+                                     where upper(e.emp_id) = upper(l_actor_id)
+                                       and nvl(e.status, 0) = 1
+                                       and rownum = 1;
+                                exception
+                                    when no_data_found then
+                                        l_actor_emp_id := null;
+                                end;
+                            end if;
+                        end if;
+                        if l_actor_emp_id is null then
+                            raise_application_error(-20319, 'Step ' || l_step_no || ': EMPLOYEE requires selecting an active Employee.');
+                        end if;
                         select count(*) into l_valid_cnt
                           from employees
-                         where upper(emp_id) = l_actor_id
+                         where id = l_actor_emp_id
                            and nvl(status, 0) = 1;
                         if l_valid_cnt = 0 then
-                            raise_application_error(-20321, 'Step ' || l_step_no || ': Employee "' || l_actor_id || '" is not active.');
+                            raise_application_error(-20321, 'Step ' || l_step_no || ': Employee ID "' || l_actor_emp_id || '" is not active.');
                         end if;
+                        l_actor_id := to_char(l_actor_emp_id);
                     end if;
                 else
                     l_actor_id := null;
+                    l_actor_emp_id := null;
                 end if;
 
                 if l_step_id is not null then
@@ -5236,6 +6253,7 @@ create or replace package body pkg_df_step_preview_api as
                            step_type       = l_step_type,
                            actor_type      = l_actor_type,
                            actor_id        = l_actor_id,
+                           actor_emp_id    = l_actor_emp_id,
                            action_required = l_action_req,
                            mandatory_yn    = l_mandatory,
                            can_review_yn   = l_can_rev,
@@ -5252,11 +6270,11 @@ create or replace package body pkg_df_step_preview_api as
 
                 if l_step_id is null then
                     insert into df_workflow_step(
-                        workflow_id, step_no, step_name, step_type, actor_type, actor_id,
+                        workflow_id, step_no, step_name, step_type, actor_type, actor_id, actor_emp_id,
                         action_required, mandatory_yn, can_review_yn, can_return_yn,
                         can_reject_yn, active_yn)
                     values (
-                        l_wf_id, l_step_no, l_step_name, l_step_type, l_actor_type, l_actor_id,
+                        l_wf_id, l_step_no, l_step_name, l_step_type, l_actor_type, l_actor_id, l_actor_emp_id,
                         l_action_req, l_mandatory, l_can_rev, l_can_ret,
                         l_can_rej, l_active_yn)
                     returning step_id into l_step_id;
@@ -5265,13 +6283,17 @@ create or replace package body pkg_df_step_preview_api as
                 l_kept_ids(l_step_id) := true;
                 l_kept_count := l_kept_count + 1;
 
-                -- Replace step conditions cleanly (whitelisted fields and operators only)
-                delete from df_workflow_condition where step_id = l_step_id;
+                -- Upsert step conditions cleanly (preserve existing IDs; Super Admin only for deleting saved conditions)
+                l_kept_cids.delete;
+                update df_workflow_condition
+                   set condition_no = condition_no + 10000000
+                 where step_id = l_step_id;
 
                 if l_st.has('conditions') and not l_st.get('conditions').is_null then
                     l_conds_arr := l_st.get_array('conditions');
                     for j in 0 .. l_conds_arr.get_size - 1 loop
                         l_cd          := treat(l_conds_arr.get(j) as json_object_t);
+                        l_cond_id     := json_num(l_cd, 'condition_id', 'Condition ID');
                         l_cond_no     := (j + 1) * 10;
                         l_field_name  := upper(json_str(l_cd, 'field_name'));
                         l_op_code     := upper(json_str(l_cd, 'operator_code'));
@@ -5318,24 +6340,76 @@ create or replace package body pkg_df_step_preview_api as
                             end;
                         end if;
 
-                        insert into df_workflow_condition(
-                            step_id, condition_no, field_name, operator_code,
-                            value1, value2, active_yn)
-                        values (
-                            l_step_id, l_cond_no, l_field_name, l_op_code,
-                            l_val1, l_val2, l_cond_active);
+                        if l_cond_id is not null then
+                            update df_workflow_condition
+                               set condition_no  = l_cond_no,
+                                   field_name    = l_field_name,
+                                   operator_code = l_op_code,
+                                   value1        = l_val1,
+                                   value2        = l_val2,
+                                   active_yn     = l_cond_active
+                             where condition_id = l_cond_id
+                               and step_id      = l_step_id;
+                            if sql%rowcount = 0 then
+                                l_cond_id := null;
+                            end if;
+                        end if;
+
+                        if l_cond_id is null then
+                            insert into df_workflow_condition(
+                                step_id, condition_no, field_name, operator_code,
+                                value1, value2, active_yn)
+                            values (
+                                l_step_id, l_cond_no, l_field_name, l_op_code,
+                                l_val1, l_val2, l_cond_active)
+                            returning condition_id into l_cond_id;
+                        end if;
+
+                        l_kept_cids(l_cond_id) := true;
                     end loop;
                 end if;
+
+                for rem_c in (
+                    select condition_id
+                      from df_workflow_condition
+                     where step_id = l_step_id
+                ) loop
+                    if not l_kept_cids.exists(rem_c.condition_id) then
+                        pkg_df_security.assert_super_admin(p_action => 'delete saved workflow step conditions');
+                        select count(*)
+                          into l_tx_cnt
+                          from df_document_route dr
+                         where dr.source_type = 'WORKFLOW_STEP'
+                           and dr.source_id = l_step_id;
+                        if l_tx_cnt > 0 then
+                            raise_application_error(-20328,
+                                'Cannot delete condition on step "' || l_step_name || '" because ' || l_tx_cnt ||
+                                ' document route transaction(s) reference this step. Uncheck On (Active) instead.');
+                        end if;
+                        delete from df_workflow_condition where condition_id = rem_c.condition_id;
+                    end if;
+                end loop;
             end loop;
         end if;
 
-        -- Delete steps removed by the user (delete child conditions first)
+        -- Delete steps removed by the user (Super Admin only, and only if no route transactions exist)
         for rem in (
-            select step_id
+            select step_id, step_name
               from df_workflow_step
              where workflow_id = l_wf_id
         ) loop
             if not l_kept_ids.exists(rem.step_id) then
+                pkg_df_security.assert_super_admin(p_action => 'delete saved workflow steps');
+                select count(*)
+                  into l_tx_cnt
+                  from df_document_route dr
+                 where dr.source_type = 'WORKFLOW_STEP'
+                   and dr.source_id = rem.step_id;
+                if l_tx_cnt > 0 then
+                    raise_application_error(-20329,
+                        'Cannot delete workflow step "' || rem.step_name || '" because ' || l_tx_cnt ||
+                        ' document route transaction(s) reference it. Uncheck Active instead.');
+                end if;
                 delete from df_workflow_condition where step_id = rem.step_id;
                 delete from df_workflow_step where step_id = rem.step_id;
             end if;
@@ -5365,14 +6439,66 @@ create or replace package body pkg_df_step_preview_api as
     end save_workflow_steps_json;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Single Workflow Step (Only When No Route Transactions Exist)
+    -- -------------------------------------------------------------------------
+    procedure delete_workflow_step(
+        p_step_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_step_name df_workflow_step.step_name%type;
+        l_tx_cnt    number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_del_wf_step;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete workflow steps');
+        l_started := true;
+
+        begin
+            select step_name
+              into l_step_name
+              from df_workflow_step
+             where step_id = p_step_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20333, 'Workflow step not found: ' || p_step_id);
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+         where dr.source_type = 'WORKFLOW_STEP'
+           and dr.source_id = p_step_id;
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20329,
+                'Cannot delete workflow step "' || l_step_name || '" because ' || l_tx_cnt ||
+                ' document route transaction(s) reference it. Deactivate it instead.');
+        end if;
+
+        delete from df_workflow_condition where step_id = p_step_id;
+        delete from df_workflow_step where step_id = p_step_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_del_wf_step;
+            raise;
+    end delete_workflow_step;
+
+    -- -------------------------------------------------------------------------
     -- Page 113 Bootstrap JSON (Fast Single-Pass Implementation)
     -- Avoids V_DF_EMPLOYEE window sorts and per-row PL/SQL calls so Page 113
     -- loads in milliseconds even on large HR EMPLOYEES tables.
     -- -------------------------------------------------------------------------
     function get_p113_bootstrap_json return clob is
         l_json_clob clob;
-        l_cur_emp   varchar2(30);
+        l_cur_emp   number;
 
+        l_def_id    number;
         l_def_code  varchar2(30);
         l_def_name  varchar2(200);
         l_def_com   number;
@@ -5380,29 +6506,27 @@ create or replace package body pkg_df_step_preview_api as
         l_def_loc   number;
         l_def_dept  number;
     begin
-        -- Resolve default creator ONCE (eliminates O(N^2) ORDER BY PL/SQL call!)
+        -- Resolve default creator ONCE using direct EMPLOYEES.ID primary key lookup
         l_cur_emp := pkg_df_security.current_emp_id;
         if l_cur_emp is not null then
             begin
-                select upper(e.emp_id), trim(e.f_name || ' ' || e.l_name),
+                select e.id, upper(e.emp_id), trim(e.f_name || ' ' || e.l_name),
                        e.com_id, e.branch_id, e.loc_id, e.dept_id
-                  into l_def_code, l_def_name, l_def_com, l_def_unit, l_def_loc, l_def_dept
+                  into l_def_id, l_def_code, l_def_name, l_def_com, l_def_unit, l_def_loc, l_def_dept
                   from employees e
-                 where upper(e.emp_id) = l_cur_emp
-                   and nvl(e.status, 0) = 1
-                   and rownum = 1;
+                 where e.id = l_cur_emp
+                   and nvl(e.status, 0) = 1;
             exception
-                when no_data_found then l_def_code := null;
+                when no_data_found then l_def_id := null;
             end;
         end if;
-        if l_def_code is null then
+        if l_def_id is null then
             begin
-                select upper(e.emp_id), trim(e.f_name || ' ' || e.l_name),
+                select e.id, upper(e.emp_id), trim(e.f_name || ' ' || e.l_name),
                        e.com_id, e.branch_id, e.loc_id, e.dept_id
-                  into l_def_code, l_def_name, l_def_com, l_def_unit, l_def_loc, l_def_dept
+                  into l_def_id, l_def_code, l_def_name, l_def_com, l_def_unit, l_def_loc, l_def_dept
                   from employees e
                  where nvl(e.status, 0) = 1
-                   and e.emp_id is not null
                    and rownum = 1;
             exception
                 when no_data_found then null;
@@ -5512,27 +6636,30 @@ create or replace package body pkg_df_step_preview_api as
         end loop;
         apex_json.close_array;
 
-        -- Saved Draft / Returned documents (no full V_DF_EMPLOYEE join)
+        -- Saved Draft / Returned documents
         apex_json.open_array('drafts');
         for doc in (
             select d.document_id, d.document_no, d.subject, d.current_status,
                    dt.type_name, dt.is_purchase_yn, d.creator_emp_id,
+                   upper(ce.emp_id) creator_emp_code,
                    d.total_amount, d.currency_code
               from df_document d
               join df_document_type dt on dt.type_id = d.type_id
+              left join employees ce on ce.id = d.creator_emp_id
              where d.current_status in ('DRAFT', 'RETURNED')
              order by d.document_id desc
              fetch first 50 rows only
         ) loop
             apex_json.open_object;
-            apex_json.write('document_id',    doc.document_id);
-            apex_json.write('document_no',    doc.document_no);
-            apex_json.write('subject',        doc.subject);
-            apex_json.write('status',         doc.current_status);
-            apex_json.write('type_name',      doc.type_name);
-            apex_json.write('is_purchase_yn', doc.is_purchase_yn);
-            apex_json.write('creator_emp_id', doc.creator_emp_id);
-            apex_json.write('total_amount',   doc.total_amount);
+            apex_json.write('document_id',      doc.document_id);
+            apex_json.write('document_no',      doc.document_no);
+            apex_json.write('subject',          doc.subject);
+            apex_json.write('status',           doc.current_status);
+            apex_json.write('type_name',        doc.type_name);
+            apex_json.write('is_purchase_yn',   doc.is_purchase_yn);
+            apex_json.write('creator_emp_id',   doc.creator_emp_id);
+            apex_json.write('creator_emp_code', doc.creator_emp_code);
+            apex_json.write('total_amount',     doc.total_amount);
             apex_json.write('label', '#' || doc.document_id || ' - ' || doc.subject ||
                 ' [' || doc.type_name || ' / ' || doc.current_status || ']');
             apex_json.close_object;
@@ -5540,9 +6667,10 @@ create or replace package body pkg_df_step_preview_api as
         apex_json.close_array;
 
         apex_json.open_object('default_creator');
-        if l_def_code is not null then
-            apex_json.write('code',          l_def_code);
-            apex_json.write('label',         l_def_name || ' (' || l_def_code || ')');
+        if l_def_id is not null then
+            apex_json.write('id',            l_def_id);
+            apex_json.write('code',          nvl(l_def_code, to_char(l_def_id)));
+            apex_json.write('label',         l_def_name || ' (' || nvl(l_def_code, to_char(l_def_id)) || ')');
             apex_json.write('company_id',    l_def_com);
             apex_json.write('unit_id',       l_def_unit);
             apex_json.write('location_id',   l_def_loc);
@@ -5565,7 +6693,8 @@ create or replace package body pkg_df_step_preview_api as
         l_mode          varchar2(20);
         l_doc_id        number;
         l_type_id       number;
-        l_creator_emp   varchar2(30);
+        l_creator_raw   varchar2(60);
+        l_creator_emp   number;
         l_company_id    number;
         l_unit_id       number;
         l_location_id   number;
@@ -5585,23 +6714,25 @@ create or replace package body pkg_df_step_preview_api as
         l_rule_rec      v_df_approval_rule_admin%rowtype;
 
         type t_sim_step is record (
-            step_no           number,
-            source_type       varchar2(20),
-            step_name         varchar2(150),
-            step_type         varchar2(20),
-            action_required   varchar2(20),
-            actor_type        varchar2(30),
-            actor_id          varchar2(60),
-            approval_limit    number,
-            condition_summary varchar2(1000),
-            eval_status       varchar2(20), -- INCLUDED, SKIPPED, ERROR
-            eval_reason       varchar2(1000),
-            resolved_emp_id   varchar2(30),
-            resolved_emp_name varchar2(200),
-            resolved_role     varchar2(120),
-            delegated_from    varchar2(30),
-            delegated_name    varchar2(200),
-            is_final_yn       varchar2(1)
+            step_no             number,
+            source_type         varchar2(20),
+            step_name           varchar2(150),
+            step_type           varchar2(20),
+            action_required     varchar2(20),
+            actor_type          varchar2(30),
+            actor_id            varchar2(60),
+            approval_limit      number,
+            condition_summary   varchar2(1000),
+            eval_status         varchar2(20), -- INCLUDED, SKIPPED, ERROR
+            eval_reason         varchar2(1000),
+            resolved_emp_id     number,
+            resolved_emp_code   varchar2(30),
+            resolved_emp_name   varchar2(200),
+            resolved_role       varchar2(120),
+            delegated_from      number,
+            delegated_from_code varchar2(30),
+            delegated_name      varchar2(200),
+            is_final_yn         varchar2(1)
         );
         type t_sim_tab is table of t_sim_step index by pls_integer;
         l_steps         t_sim_tab;
@@ -5611,37 +6742,41 @@ create or replace package body pkg_df_step_preview_api as
         l_err_cnt       pls_integer := 0;
         l_last_inc_idx  pls_integer := 0;
 
-        type t_emp_seen is table of boolean index by varchar2(30);
+        type t_emp_seen is table of boolean index by pls_integer;
         l_seen_emps     t_emp_seen;
 
         l_cond_ok       varchar2(1);
         l_cond_text     varchar2(1000);
-        l_emp_id        varchar2(30);
+        l_emp_id        number;
+        l_emp_code      varchar2(30);
         l_role_id       number;
-        l_del_from      varchar2(30);
+        l_del_from      number;
+        l_del_code      varchar2(30);
         l_emp_name      varchar2(200);
         l_del_name      varchar2(200);
         l_role_name     varchar2(120);
-        l_doc_creator   varchar2(30);
+        l_doc_creator   number;
+        l_doc_creator_cd varchar2(30);
+        l_doc_creator_nm varchar2(200);
         l_doc_amount    number;
 
-        procedure lookup_emp_name(p_code in varchar2, p_name out varchar2) is
+        procedure lookup_emp_info(p_id in number, p_code out varchar2, p_name out varchar2) is
         begin
-            if p_code is null then
+            if p_id is null then
+                p_code := null;
                 p_name := null;
                 return;
             end if;
-            select nm into p_name
-              from (
-                    select trim(e.f_name || ' ' || e.l_name) nm
-                      from employees e
-                     where upper(e.emp_id) = upper(p_code)
-                     order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                              e.upd_date desc nulls last, e.id desc
-                   )
-             where rownum = 1;
+            select upper(e.emp_id), trim(e.f_name || ' ' || e.l_name)
+              into p_code, p_name
+              from employees e
+             where e.id = p_id;
+            p_code := nvl(p_code, to_char(p_id));
+            p_name := nvl(p_name, p_code);
         exception
-            when no_data_found then p_name := p_code;
+            when no_data_found then
+                p_code := to_char(p_id);
+                p_name := to_char(p_id);
         end;
 
         procedure lookup_role_name(p_rid in number, p_name out varchar2) is
@@ -5692,33 +6827,35 @@ create or replace package body pkg_df_step_preview_api as
                         p_document_id           => l_doc_id,
                         p_role_id               => l_role_id,
                         p_delegated_from_emp_id => l_del_from);
-                    lookup_emp_name(l_emp_id, l_emp_name);
-                    lookup_emp_name(l_del_from, l_del_name);
+                    lookup_emp_info(l_emp_id, l_emp_code, l_emp_name);
+                    lookup_emp_info(l_del_from, l_del_code, l_del_name);
                     lookup_role_name(l_role_id, l_role_name);
 
-                    l_rec.resolved_emp_id   := l_emp_id;
-                    l_rec.resolved_emp_name := l_emp_name;
-                    l_rec.resolved_role     := l_role_name;
-                    l_rec.delegated_from    := l_del_from;
-                    l_rec.delegated_name    := l_del_name;
+                    l_rec.resolved_emp_id     := l_emp_id;
+                    l_rec.resolved_emp_code   := l_emp_code;
+                    l_rec.resolved_emp_name   := l_emp_name;
+                    l_rec.resolved_role       := l_role_name;
+                    l_rec.delegated_from      := l_del_from;
+                    l_rec.delegated_from_code := l_del_code;
+                    l_rec.delegated_name      := l_del_name;
 
-                    if upper(l_emp_id) = upper(l_doc_creator) then
+                    if l_emp_id = l_doc_creator then
                         l_rec.eval_status := 'SKIPPED';
                         l_rec.eval_reason := 'Resolved actor is the document creator (creator cannot approve own document).';
                         l_skip_cnt := l_skip_cnt + 1;
-                    elsif l_seen_emps.exists(upper(l_emp_id)) then
+                    elsif l_seen_emps.exists(l_emp_id) then
                         l_rec.eval_status := 'SKIPPED';
-                        l_rec.eval_reason := 'Duplicate approver (' || l_emp_id || ') already included in an earlier step.';
+                        l_rec.eval_reason := 'Duplicate approver (' || l_emp_code || ') already included in an earlier step.';
                         l_skip_cnt := l_skip_cnt + 1;
                     else
                         l_rec.eval_status := 'INCLUDED';
                         l_rec.eval_reason := case
                             when l_del_from is not null then
-                                'Delegated from ' || nvl(l_del_name, l_del_from) || ' (' || l_del_from || ').'
+                                'Delegated from ' || nvl(l_del_name, l_del_code) || ' (' || l_del_code || ').'
                             else
                                 'Active route step.'
                         end;
-                        l_seen_emps(upper(l_emp_id)) := true;
+                        l_seen_emps(l_emp_id) := true;
                         l_inc_cnt := l_inc_cnt + 1;
                         l_last_inc_idx := l_cnt + 1;
                     end if;
@@ -5755,7 +6892,23 @@ create or replace package body pkg_df_step_preview_api as
              where d.document_id = l_doc_id;
         else
             l_type_id       := json_num(l_root, 'type_id', 'Document Type');
-            l_creator_emp   := upper(json_str(l_root, 'creator_emp_id'));
+            l_creator_raw   := trim(json_str(l_root, 'creator_emp_id'));
+            if l_creator_raw is not null then
+                if regexp_like(l_creator_raw, '^\d+$') then
+                    l_creator_emp := to_number(l_creator_raw);
+                else
+                    begin
+                        select e.id into l_creator_emp
+                          from employees e
+                         where upper(e.emp_id) = upper(l_creator_raw)
+                           and nvl(e.status, 0) = 1
+                           and rownum = 1;
+                    exception
+                        when no_data_found then
+                            raise_application_error(-20332, 'Active applicant employee not found: ' || l_creator_raw);
+                    end;
+                end if;
+            end if;
             l_company_id    := json_num(l_root, 'company_id', 'Company');
             l_unit_id       := json_num(l_root, 'unit_id', 'Unit');
             l_location_id   := json_num(l_root, 'location_id', 'Location');
@@ -5809,6 +6962,8 @@ create or replace package body pkg_df_step_preview_api as
              where document_id = l_doc_id;
         end if;
 
+        lookup_emp_info(l_doc_creator, l_doc_creator_cd, l_doc_creator_nm);
+
         -- Preview Document Number (rolled back at end)
         begin
             l_doc_no_prev := pkg_df_document.generate_document_no(
@@ -5859,7 +7014,7 @@ create or replace package body pkg_df_step_preview_api as
                     p_step_type      => s.step_type,
                     p_action_req     => s.action_required,
                     p_actor_type     => s.actor_type,
-                    p_actor_id       => s.actor_id,
+                    p_actor_id       => case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end,
                     p_approval_limit => null,
                     p_cond_summary   => l_cond_text,
                     p_cond_ok        => l_cond_ok);
@@ -5883,7 +7038,7 @@ create or replace package body pkg_df_step_preview_api as
                         p_step_type      => 'APPROVAL',
                         p_action_req     => s.action_required,
                         p_actor_type     => s.actor_type,
-                        p_actor_id       => s.actor_id,
+                        p_actor_id       => case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end,
                         p_approval_limit => s.approval_limit,
                         p_cond_summary   => case
                             when s.approval_limit is null then 'Unlimited / Final Tier'
@@ -5912,6 +7067,8 @@ create or replace package body pkg_df_step_preview_api as
         apex_json.write('type_name', l_type_name);
         apex_json.write('is_purchase_yn', l_is_purchase);
         apex_json.write('creator_emp_id', l_doc_creator);
+        apex_json.write('creator_emp_code', l_doc_creator_cd);
+        apex_json.write('creator_emp_name', l_doc_creator_nm);
         apex_json.write('total_amount', l_doc_amount);
         apex_json.write('preview_doc_no', l_doc_no_prev);
         apex_json.write('included_count', l_inc_cnt);
@@ -5946,24 +7103,26 @@ create or replace package body pkg_df_step_preview_api as
         apex_json.open_array('steps');
         for i in 1 .. l_cnt loop
             apex_json.open_object;
-            apex_json.write('step_no',           l_steps(i).step_no);
-            apex_json.write('source_type',       l_steps(i).source_type);
-            apex_json.write('step_name',         l_steps(i).step_name);
-            apex_json.write('step_type',         l_steps(i).step_type);
-            apex_json.write('action_required',   l_steps(i).action_required);
-            apex_json.write('actor_type',        l_steps(i).actor_type);
-            apex_json.write('actor_id',          l_steps(i).actor_id);
-            apex_json.write('actor_label',       fmt_actor_label(l_steps(i).actor_type, l_steps(i).actor_id));
-            apex_json.write('approval_limit',    l_steps(i).approval_limit);
-            apex_json.write('condition_summary', l_steps(i).condition_summary);
-            apex_json.write('eval_status',       l_steps(i).eval_status);
-            apex_json.write('eval_reason',       l_steps(i).eval_reason);
-            apex_json.write('resolved_emp_id',   l_steps(i).resolved_emp_id);
-            apex_json.write('resolved_emp_name', l_steps(i).resolved_emp_name);
-            apex_json.write('resolved_role',     l_steps(i).resolved_role);
-            apex_json.write('delegated_from',    l_steps(i).delegated_from);
-            apex_json.write('delegated_name',    l_steps(i).delegated_name);
-            apex_json.write('is_final_yn',       l_steps(i).is_final_yn);
+            apex_json.write('step_no',             l_steps(i).step_no);
+            apex_json.write('source_type',         l_steps(i).source_type);
+            apex_json.write('step_name',           l_steps(i).step_name);
+            apex_json.write('step_type',           l_steps(i).step_type);
+            apex_json.write('action_required',     l_steps(i).action_required);
+            apex_json.write('actor_type',          l_steps(i).actor_type);
+            apex_json.write('actor_id',            l_steps(i).actor_id);
+            apex_json.write('actor_label',         fmt_actor_label(l_steps(i).actor_type, l_steps(i).actor_id));
+            apex_json.write('approval_limit',      l_steps(i).approval_limit);
+            apex_json.write('condition_summary',   l_steps(i).condition_summary);
+            apex_json.write('eval_status',         l_steps(i).eval_status);
+            apex_json.write('eval_reason',         l_steps(i).eval_reason);
+            apex_json.write('resolved_emp_id',     l_steps(i).resolved_emp_id);
+            apex_json.write('resolved_emp_code',   l_steps(i).resolved_emp_code);
+            apex_json.write('resolved_emp_name',   l_steps(i).resolved_emp_name);
+            apex_json.write('resolved_role',       l_steps(i).resolved_role);
+            apex_json.write('delegated_from',      l_steps(i).delegated_from);
+            apex_json.write('delegated_from_code', l_steps(i).delegated_from_code);
+            apex_json.write('delegated_name',      l_steps(i).delegated_name);
+            apex_json.write('is_final_yn',         l_steps(i).is_final_yn);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
@@ -6051,6 +7210,19 @@ select i.item_id,
          where r.item_id = i.item_id) rule_count,
        ((select count(*) from df_purchase p where p.primary_item_id = i.item_id) +
         (select count(*) from df_purchase_item pi where pi.item_id = i.item_id)) purchase_usage_count,
+       case
+           when exists (select 1 from df_purchase p where p.primary_item_id = i.item_id)
+             or exists (select 1 from df_purchase_item pi where pi.item_id = i.item_id)
+             or exists (select 1 from df_approval_rule r where r.item_id = i.item_id)
+             or exists (select 1 from df_item_expert ie where ie.item_id = i.item_id)
+             or exists (select 1 from df_workflow_condition c
+                         where c.field_name = 'ITEM_ID'
+                           and (c.value1 = to_char(i.item_id)
+                             or c.value2 = to_char(i.item_id)
+                             or instr(',' || replace(c.value1, ' ', '') || ',', ',' || to_char(i.item_id) || ',') > 0))
+           then 'N'
+           else 'Y'
+       end can_delete_yn,
        i.created_by,
        i.created_at
   from df_item i
@@ -6066,13 +7238,14 @@ select ie.item_expert_id,
        i.category_id,
        i.category_code,
        i.active_yn item_active_yn,
-       upper(ie.emp_id) emp_id,
-       emp.employee_name,
-       emp.designation_name,
-       emp.emp_department_name,
-       emp.email,
-       emp.mobile,
-       nvl(emp.active_yn, 'N') emp_active_yn,
+       ie.emp_id,
+       upper(e.emp_id) emp_code,
+       trim(e.f_name || ' ' || e.l_name) employee_name,
+       trim(des.designation) designation_name,
+       trim(edep.dept_name) emp_department_name,
+       e.email,
+       e.mobile,
+       case when nvl(e.status, 0) = 1 then 'Y' else 'N' end emp_active_yn,
        ie.company_id,
        coalesce(ie.company_code, trim(co.code)) company_code,
        trim(co.name) company_name,
@@ -6110,29 +7283,39 @@ select ie.item_expert_id,
            when ie.effective_to is not null and trunc(sysdate) > ie.effective_to then 'EXPIRED'
            else 'CURRENT'
        end effective_status,
+       (select count(*)
+          from df_document_route dr
+          join df_document d on d.document_id = dr.document_id
+          join df_purchase p on p.document_id = d.document_id
+         where p.primary_item_id = ie.item_id
+           and (dr.assigned_emp_id = ie.emp_id or dr.delegated_from_emp_id = ie.emp_id)
+           and (ie.company_id is null or ie.company_id = d.company_id)
+           and (ie.unit_id is null or ie.unit_id = d.unit_id)
+           and (ie.location_id is null or ie.location_id = d.location_id)) tx_usage_count,
+       case
+           when exists (
+               select 1
+                 from df_document_route dr
+                 join df_document d on d.document_id = dr.document_id
+                 join df_purchase p on p.document_id = d.document_id
+                where p.primary_item_id = ie.item_id
+                  and (dr.assigned_emp_id = ie.emp_id or dr.delegated_from_emp_id = ie.emp_id)
+                  and (ie.company_id is null or ie.company_id = d.company_id)
+                  and (ie.unit_id is null or ie.unit_id = d.unit_id)
+                  and (ie.location_id is null or ie.location_id = d.location_id)
+           ) then 'N'
+           else 'Y'
+       end can_delete_yn,
        ie.created_by,
        ie.created_at
   from df_item_expert ie
   join df_item i on i.item_id = ie.item_id
+  left join employees e on e.id = ie.emp_id
+  left join designations des on des.id = e.desig_id
+  left join departments edep on edep.id = e.dept_id
   left join company co on co.id = ie.company_id
   left join branch_depo br on br.id = ie.unit_id
-  left join branch_depo loc on loc.id = ie.location_id
-  outer apply (
-      select trim(e.f_name || ' ' || e.l_name) employee_name,
-             trim(des.designation) designation_name,
-             trim(edep.dept_name) emp_department_name,
-             e.email,
-             e.mobile,
-             case when nvl(e.status, 0) = 1 then 'Y' else 'N' end active_yn
-        from employees e
-        left join designations des on des.id = e.desig_id
-        left join departments edep on edep.id = e.dept_id
-       where upper(e.emp_id) = upper(ie.emp_id)
-       order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                e.upd_date desc nulls last,
-                e.id desc
-       fetch first 1 row only
-  ) emp;
+  left join branch_depo loc on loc.id = ie.location_id;
 
 create or replace package pkg_df_item_expert_api authid definer as
     -- Streams a CLOB safely in 8 KB chunks via HTP.PRN
@@ -6160,6 +7343,11 @@ create or replace package pkg_df_item_expert_api authid definer as
         p_target_yn in varchar2
     );
 
+    procedure delete_item(
+        p_item_id in number,
+        p_emp_id  in number default null
+    );
+
     -- Transactional Item Expert operations
     procedure save_item_expert_json(
         p_payload        in  clob,
@@ -6173,6 +7361,11 @@ create or replace package pkg_df_item_expert_api authid definer as
 
     procedure promote_expert_primary(
         p_item_expert_id in number
+    );
+
+    procedure delete_item_expert(
+        p_item_expert_id in number,
+        p_emp_id         in number default null
     );
 end pkg_df_item_expert_api;
 /
@@ -6336,7 +7529,7 @@ create or replace package body pkg_df_item_expert_api as
             raise_application_error(-20421, 'Selected Item does not exist.');
         end if;
 
-        if trim(l_ie.emp_id) is null then
+        if l_ie.emp_id is null then
             raise_application_error(-20422, 'Expert Employee is required.');
         end if;
 
@@ -6364,12 +7557,12 @@ create or replace package body pkg_df_item_expert_api as
         select count(*)
           into l_emp_cnt
           from employees e
-         where upper(e.emp_id) = upper(l_ie.emp_id)
+         where e.id = l_ie.emp_id
            and nvl(e.status, 0) = 1;
 
         if l_emp_cnt <> 1 then
             raise_application_error(-20428,
-                'Employee "' || upper(l_ie.emp_id) || '" must match exactly one active row in EMPLOYEES.');
+                'Employee ID "' || l_ie.emp_id || '" must match one active row in EMPLOYEES.');
         end if;
 
         if l_ie.active_yn = 'Y' then
@@ -6379,7 +7572,7 @@ create or replace package body pkg_df_item_expert_api as
               from df_item_expert x
              where x.item_expert_id <> l_ie.item_expert_id
                and x.item_id = l_ie.item_id
-               and upper(x.emp_id) = upper(l_ie.emp_id)
+               and x.emp_id = l_ie.emp_id
                and x.active_yn = 'Y'
                and nvl(x.company_id, -1)  = nvl(l_ie.company_id, -1)
                and nvl(x.unit_id, -1)     = nvl(l_ie.unit_id, -1)
@@ -6389,7 +7582,7 @@ create or replace package body pkg_df_item_expert_api as
 
             if l_same_emp > 0 then
                 raise_application_error(-20429,
-                    'Employee "' || upper(l_ie.emp_id) ||
+                    'Employee ID "' || l_ie.emp_id ||
                     '" already has an overlapping active assignment for this item and exact organizational scope.');
             end if;
 
@@ -6447,6 +7640,8 @@ create or replace package body pkg_df_item_expert_api as
                count(case when effective_status <> 'CURRENT' then 1 end)
           into l_current_experts, l_primary_experts, l_non_curr_experts
           from v_df_item_expert_admin;
+
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
 
         apex_json.open_object('kpis');
         apex_json.write('total_items',       l_total_items);
@@ -6512,6 +7707,7 @@ create or replace package body pkg_df_item_expert_api as
             apex_json.write('total_expert_count',    it.total_expert_count);
             apex_json.write('rule_count',            it.rule_count);
             apex_json.write('purchase_usage_count',  it.purchase_usage_count);
+            apex_json.write('can_delete_yn',         it.can_delete_yn);
             apex_json.write('created_by',            it.created_by);
             apex_json.write('created_at',            to_char(it.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -6543,7 +7739,8 @@ create or replace package body pkg_df_item_expert_api as
             apex_json.write('item_name',           ex.item_name);
             apex_json.write('item_active_yn',      ex.item_active_yn);
             apex_json.write('emp_id',              ex.emp_id);
-            apex_json.write('employee_name',       nvl(ex.employee_name, ex.emp_id));
+            apex_json.write('emp_code',            nvl(ex.emp_code, to_char(ex.emp_id)));
+            apex_json.write('employee_name',       nvl(ex.employee_name, nvl(ex.emp_code, to_char(ex.emp_id))));
             apex_json.write('designation_name',    ex.designation_name);
             apex_json.write('emp_department_name', ex.emp_department_name);
             apex_json.write('email',               ex.email);
@@ -6566,6 +7763,8 @@ create or replace package body pkg_df_item_expert_api as
             apex_json.write('scope_specificity',   ex.scope_specificity);
             apex_json.write('scope_summary',       ex.scope_summary);
             apex_json.write('effective_status',    ex.effective_status);
+            apex_json.write('tx_usage_count',      ex.tx_usage_count);
+            apex_json.write('can_delete_yn',       ex.can_delete_yn);
             apex_json.write('created_by',          ex.created_by);
             apex_json.write('created_at',          to_char(ex.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -6582,49 +7781,41 @@ create or replace package body pkg_df_item_expert_api as
         apex_json.open_array('employees');
         if l_q is not null and length(l_q) >= 1 then
             for e in (
-                select emp_code, employee_name, designation_name, department_name, email,
-                       company_id, company_code, unit_id, unit_code,
-                       location_id, location_code, department_id
-                  from (
-                        select upper(emp.emp_id) emp_code,
-                               trim(emp.f_name || ' ' || emp.l_name) employee_name,
-                               trim(des.designation) designation_name,
-                               trim(dep.dept_name) department_name,
-                               emp.email,
-                               emp.com_id company_id,
-                               trim(co.code) company_code,
-                               emp.branch_id unit_id,
-                               trim(br.code) unit_code,
-                               emp.loc_id location_id,
-                               trim(loc.code) location_code,
-                               emp.dept_id department_id,
-                               row_number() over (
-                                   partition by upper(emp.emp_id)
-                                   order by emp.upd_date desc nulls last, emp.id desc
-                               ) rn
-                          from employees emp
-                          left join designations des on des.id = emp.desig_id
-                          left join departments dep on dep.id = emp.dept_id
-                          left join company co on co.id = emp.com_id
-                          left join branch_depo br on br.id = emp.branch_id
-                          left join branch_depo loc on loc.id = emp.loc_id
-                         where nvl(emp.status, 0) = 1
-                           and emp.emp_id is not null
-                           and (upper(emp.emp_id) like '%' || l_q || '%'
-                             or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
-                             or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
-                             or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
-                             or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
-                       )
-                 where rn = 1
-                 order by case when emp_code like l_q || '%' then 0 else 1 end,
-                          employee_name,
-                          emp_code
+                select emp.id employee_id,
+                       upper(emp.emp_id) emp_code,
+                       trim(emp.f_name || ' ' || emp.l_name) employee_name,
+                       trim(des.designation) designation_name,
+                       trim(dep.dept_name) department_name,
+                       emp.email,
+                       emp.com_id company_id,
+                       trim(co.code) company_code,
+                       emp.branch_id unit_id,
+                       trim(br.code) unit_code,
+                       emp.loc_id location_id,
+                       trim(loc.code) location_code,
+                       emp.dept_id department_id
+                  from employees emp
+                  left join designations des on des.id = emp.desig_id
+                  left join departments dep on dep.id = emp.dept_id
+                  left join company co on co.id = emp.com_id
+                  left join branch_depo br on br.id = emp.branch_id
+                  left join branch_depo loc on loc.id = emp.loc_id
+                 where nvl(emp.status, 0) = 1
+                   and (to_char(emp.id) = l_q
+                     or upper(emp.emp_id) like '%' || l_q || '%'
+                     or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
+                     or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
+                     or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
+                     or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
+                 order by case when upper(emp.emp_id) like l_q || '%' or to_char(emp.id) = l_q then 0 else 1 end,
+                          trim(emp.f_name || ' ' || emp.l_name),
+                          emp.id
                  fetch first 25 rows only
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',             e.emp_code);
-                apex_json.write('name',             nvl(e.employee_name, e.emp_code));
+                apex_json.write('id',               e.employee_id);
+                apex_json.write('code',             nvl(e.emp_code, to_char(e.employee_id)));
+                apex_json.write('name',             nvl(e.employee_name, nvl(e.emp_code, to_char(e.employee_id))));
                 apex_json.write('designation_name', e.designation_name);
                 apex_json.write('department_name',  e.department_name);
                 apex_json.write('email',            e.email);
@@ -6870,6 +8061,84 @@ create or replace package body pkg_df_item_expert_api as
     end toggle_item_active;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Item (Only When No Purchases/Rules/Experts/Conditions)
+    -- -------------------------------------------------------------------------
+    procedure delete_item(
+        p_item_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_code      df_item.item_code%type;
+        l_pur_cnt   number;
+        l_rule_cnt  number;
+        l_exp_cnt   number;
+        l_cond_cnt  number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_delete_item;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete items');
+        l_started := true;
+
+        begin
+            select item_code
+              into l_code
+              from df_item
+             where item_id = p_item_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20415, 'Item not found: ' || p_item_id);
+        end;
+
+        select (select count(*) from df_purchase where primary_item_id = p_item_id) +
+               (select count(*) from df_purchase_item where item_id = p_item_id)
+          into l_pur_cnt
+          from dual;
+        if l_pur_cnt > 0 then
+            raise_application_error(-20445,
+                'Cannot delete item "' || l_code || '" because ' || l_pur_cnt ||
+                ' procurement transaction(s) reference it. Deactivate it instead.');
+        end if;
+
+        select count(*) into l_rule_cnt from df_approval_rule where item_id = p_item_id;
+        if l_rule_cnt > 0 then
+            raise_application_error(-20446,
+                'Cannot delete item "' || l_code || '" because ' || l_rule_cnt ||
+                ' approval policy rule(s) reference it. Delete unused policies first.');
+        end if;
+
+        select count(*)
+          into l_cond_cnt
+          from df_workflow_condition
+         where field_name = 'ITEM_ID'
+           and (value1 = to_char(p_item_id)
+             or value2 = to_char(p_item_id)
+             or instr(',' || replace(value1, ' ', '') || ',', ',' || to_char(p_item_id) || ',') > 0);
+        if l_cond_cnt > 0 then
+            raise_application_error(-20447,
+                'Cannot delete item "' || l_code || '" because ' || l_cond_cnt ||
+                ' workflow step condition(s) reference it.');
+        end if;
+
+        select count(*) into l_exp_cnt from df_item_expert where item_id = p_item_id;
+        if l_exp_cnt > 0 then
+            raise_application_error(-20448,
+                'Cannot delete item "' || l_code || '" because ' || l_exp_cnt ||
+                ' item expert assignment(s) exist. Delete unused expert assignments first.');
+        end if;
+
+        delete from df_item where item_id = p_item_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_item;
+            raise;
+    end delete_item;
+
+    -- -------------------------------------------------------------------------
     -- Atomic Save: Create or Update DF_ITEM_EXPERT
     -- -------------------------------------------------------------------------
     procedure save_item_expert_json(
@@ -6879,7 +8148,8 @@ create or replace package body pkg_df_item_expert_api as
         l_root       json_object_t;
         l_ie_id      number;
         l_item_id    number;
-        l_emp_id     varchar2(30);
+        l_emp_raw    varchar2(60);
+        l_emp_id     number;
         l_comp_id    number;
         l_comp_code  varchar2(30);
         l_unit_id    number;
@@ -6904,7 +8174,24 @@ create or replace package body pkg_df_item_expert_api as
 
         l_ie_id      := json_num(l_root, 'item_expert_id', 'Item Expert ID');
         l_item_id    := json_num(l_root, 'item_id', 'Item');
-        l_emp_id     := upper(substr(json_str(l_root, 'emp_id'), 1, 30));
+        l_emp_raw    := trim(json_str(l_root, 'emp_id'));
+        if l_emp_raw is not null then
+            if regexp_like(l_emp_raw, '^\d+$') then
+                l_emp_id := to_number(l_emp_raw);
+            else
+                begin
+                    select e.id into l_emp_id
+                      from employees e
+                     where upper(e.emp_id) = upper(l_emp_raw)
+                       and nvl(e.status, 0) = 1
+                       and rownum = 1;
+                exception
+                    when no_data_found then
+                        raise_application_error(-20428,
+                            'Employee "' || upper(l_emp_raw) || '" was not found as an active row in EMPLOYEES.');
+                end;
+            end if;
+        end if;
         l_comp_id    := json_num(l_root, 'company_id', 'Company ID');
         l_comp_code  := substr(json_str(l_root, 'company_code'), 1, 30);
         l_unit_id    := json_num(l_root, 'unit_id', 'Unit ID');
@@ -7069,6 +8356,61 @@ create or replace package body pkg_df_item_expert_api as
             raise;
     end promote_expert_primary;
 
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Item Expert (Only When No Route Transactions Used It)
+    -- -------------------------------------------------------------------------
+    procedure delete_item_expert(
+        p_item_expert_id in number,
+        p_emp_id         in number default null
+    ) is
+        l_ie      df_item_expert%rowtype;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_delete_item_expert;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete item expert assignments');
+        l_started := true;
+
+        begin
+            select *
+              into l_ie
+              from df_item_expert
+             where item_expert_id = p_item_expert_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20432, 'Item expert assignment not found: ' || p_item_expert_id);
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+          join df_document d on d.document_id = dr.document_id
+          join df_purchase p on p.document_id = d.document_id
+         where p.primary_item_id = l_ie.item_id
+           and (dr.assigned_emp_id = l_ie.emp_id or dr.delegated_from_emp_id = l_ie.emp_id)
+           and (l_ie.company_id is null or l_ie.company_id = d.company_id)
+           and (l_ie.unit_id is null or l_ie.unit_id = d.unit_id)
+           and (l_ie.location_id is null or l_ie.location_id = d.location_id);
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20449,
+                'Cannot delete item expert assignment because ' || l_tx_cnt ||
+                ' document route transaction(s) have already used this expert for this item. Deactivate or end-date it instead.');
+        end if;
+
+        delete from df_item_expert where item_expert_id = p_item_expert_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_item_expert;
+            raise;
+    end delete_item_expert;
+
 end pkg_df_item_expert_api;
 /
 
@@ -7177,6 +8519,15 @@ select dt.type_id,
            ) then 'MISSING_WORKFLOW'
            else 'READY'
        end readiness_status,
+       case
+           when exists (select 1 from df_document d where d.type_id = dt.type_id)
+             or exists (select 1 from df_workflow w where w.type_id = dt.type_id)
+             or exists (select 1 from df_number_format nf
+                         where nf.type_id = dt.type_id
+                           and (nvl(nf.last_number, 0) > 0 or nf.last_period is not null))
+           then 'N'
+           else 'Y'
+       end can_delete_yn,
        dt.created_by,
        dt.created_at
   from df_document_type dt;
@@ -7232,7 +8583,11 @@ select nf.number_format_id,
                                    end)
            then 1
            else nvl(nf.last_number, 0) + 1
-       end next_seq_number
+       end next_seq_number,
+       case
+           when nvl(nf.last_number, 0) > 0 or nf.last_period is not null then 'N'
+           else 'Y'
+       end can_delete_yn
   from df_number_format nf
   join df_document_type dt on dt.type_id = nf.type_id
   left join company co on co.id = nf.company_id
@@ -7277,6 +8632,11 @@ create or replace package pkg_df_document_type_api authid definer as
         p_target_yn in varchar2
     );
 
+    procedure delete_document_type(
+        p_type_id in number,
+        p_emp_id  in number default null
+    );
+
     -- Transactional Number Format operations
     procedure save_number_format_json(
         p_payload          in  clob,
@@ -7286,6 +8646,11 @@ create or replace package pkg_df_document_type_api authid definer as
     procedure toggle_number_format_active(
         p_number_format_id in number,
         p_target_yn        in varchar2
+    );
+
+    procedure delete_number_format(
+        p_number_format_id in number,
+        p_emp_id           in number default null
     );
 
     -- One-click creation of missing Global Default Template for a document type
@@ -7577,6 +8942,8 @@ create or replace package body pkg_df_document_type_api as
           into l_total_formats, l_active_formats, l_scoped_counters
           from v_df_number_format_admin;
 
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
+
         apex_json.open_object('kpis');
         apex_json.write('total_types',     l_total_types);
         apex_json.write('active_types',    l_active_types);
@@ -7631,6 +8998,7 @@ create or replace package body pkg_df_document_type_api as
             apex_json.write('default_seq_width',      dt.default_seq_width);
             apex_json.write('sample_number',          l_sample_no);
             apex_json.write('readiness_status',       dt.readiness_status);
+            apex_json.write('can_delete_yn',          dt.can_delete_yn);
             apex_json.write('created_by',             dt.created_by);
             apex_json.write('created_at',             to_char(dt.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -7686,6 +9054,7 @@ create or replace package body pkg_df_document_type_api as
             apex_json.write('current_period',    nf.current_period);
             apex_json.write('next_seq_number',   nf.next_seq_number);
             apex_json.write('sample_next_no',    l_sample_no);
+            apex_json.write('can_delete_yn',     nf.can_delete_yn);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
@@ -7970,6 +9339,75 @@ create or replace package body pkg_df_document_type_api as
     end toggle_document_type_active;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Document Type (Only When No Docs/Workflows/Issued Serials)
+    -- -------------------------------------------------------------------------
+    procedure delete_document_type(
+        p_type_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_code        df_document_type.type_code%type;
+        l_doc_cnt     number;
+        l_wf_cnt      number;
+        l_used_nf_cnt number;
+        l_started     boolean := false;
+    begin
+        savepoint sp_df_del_doc_type;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete document types');
+        l_started := true;
+
+        begin
+            select type_code
+              into l_code
+              from df_document_type
+             where type_id = p_type_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20519, 'Document Type not found: ' || p_type_id);
+        end;
+
+        select count(*) into l_doc_cnt from df_document where type_id = p_type_id;
+        if l_doc_cnt > 0 then
+            raise_application_error(-20535,
+                'Cannot delete Document Type "' || l_code || '" because ' || l_doc_cnt ||
+                ' document transaction(s) exist. Deactivate it instead.');
+        end if;
+
+        select count(*) into l_wf_cnt from df_workflow where type_id = p_type_id;
+        if l_wf_cnt > 0 then
+            raise_application_error(-20536,
+                'Cannot delete Document Type "' || l_code || '" because ' || l_wf_cnt ||
+                ' workflow(s) reference it. Delete unused workflows first.');
+        end if;
+
+        select count(*)
+          into l_used_nf_cnt
+          from df_number_format
+         where type_id = p_type_id
+           and (nvl(last_number, 0) > 0 or last_period is not null);
+        if l_used_nf_cnt > 0 then
+            raise_application_error(-20537,
+                'Cannot delete Document Type "' || l_code || '" because document serial numbers have already been issued.');
+        end if;
+
+        delete from df_number_format
+         where type_id = p_type_id
+           and nvl(last_number, 0) = 0
+           and last_period is null;
+
+        delete from df_document_type where type_id = p_type_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_doc_type;
+            raise;
+    end delete_document_type;
+
+    -- -------------------------------------------------------------------------
     -- Transactional Save: Number Format (Global Template or Scoped Override)
     -- -------------------------------------------------------------------------
     procedure save_number_format_json(
@@ -8145,6 +9583,49 @@ create or replace package body pkg_df_document_type_api as
     end toggle_number_format_active;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Number Format (Only When Zero Serials Have Been Issued)
+    -- -------------------------------------------------------------------------
+    procedure delete_number_format(
+        p_number_format_id in number,
+        p_emp_id           in number default null
+    ) is
+        l_nf      df_number_format%rowtype;
+        l_started boolean := false;
+    begin
+        savepoint sp_df_del_num_fmt;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete number formats');
+        l_started := true;
+
+        begin
+            select *
+              into l_nf
+              from df_number_format
+             where number_format_id = p_number_format_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20531, 'Number Format not found: ' || p_number_format_id);
+        end;
+
+        if nvl(l_nf.last_number, 0) > 0 or l_nf.last_period is not null then
+            raise_application_error(-20538,
+                'Cannot delete Number Format because serial numbers have already been issued (Last #' ||
+                nvl(l_nf.last_number, 0) || ', period ' || nvl(l_nf.last_period, '-') || '). Deactivate it instead.');
+        end if;
+
+        delete from df_number_format where number_format_id = p_number_format_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_num_fmt;
+            raise;
+    end delete_number_format;
+
+    -- -------------------------------------------------------------------------
     -- One-click provision of a Global Default Template for a Document Type
     -- -------------------------------------------------------------------------
     procedure provision_default_format(
@@ -8295,6 +9776,18 @@ select r.role_id,
            ) then 'UNASSIGNED'
            else 'COVERED'
        end coverage_status,
+       case
+           when upper(r.role_code) in ('DEPT_HEAD', 'CONCERNED_ED')
+             or exists (select 1 from df_role_assignment ra where ra.role_id = r.role_id)
+             or exists (select 1 from df_delegation dl where dl.role_id = r.role_id)
+             or exists (select 1 from df_document_route dr where dr.assigned_role_id = r.role_id)
+             or exists (select 1 from df_workflow_step ws
+                         where ws.actor_type = 'ROLE' and upper(ws.actor_id) = upper(r.role_code))
+             or exists (select 1 from df_approval_rule_step ars
+                         where ars.actor_type = 'ROLE' and upper(ars.actor_id) = upper(r.role_code))
+           then 'N'
+           else 'Y'
+       end can_delete_yn,
        r.created_by,
        r.created_at
   from df_role r;
@@ -8327,6 +9820,11 @@ create or replace package pkg_df_role_api authid definer as
         p_target_yn in varchar2
     );
 
+    procedure delete_role(
+        p_role_id in number,
+        p_emp_id  in number default null
+    );
+
     -- Transactional Role Assignment operations (Page 105)
     procedure save_role_assignment_json(
         p_payload       in  clob,
@@ -8336,6 +9834,22 @@ create or replace package pkg_df_role_api authid definer as
     procedure toggle_assignment_active(
         p_assignment_id in number,
         p_target_yn     in varchar2
+    );
+
+    procedure delete_role_assignment(
+        p_assignment_id in number,
+        p_emp_id        in number default null
+    );
+
+    -- Super Admin delete helpers for Delegations and App User aliases
+    procedure delete_delegation(
+        p_delegation_id in number,
+        p_emp_id        in number default null
+    );
+
+    procedure delete_app_user(
+        p_app_user_id in number,
+        p_emp_id      in number default null
     );
 end pkg_df_role_api;
 /
@@ -8499,7 +10013,7 @@ create or replace package body pkg_df_role_api as
             raise_application_error(-20621, 'Selected Role does not exist.');
         end if;
 
-        if trim(l_ra.emp_id) is null then
+        if l_ra.emp_id is null then
             raise_application_error(-20622, 'Employee is required.');
         end if;
 
@@ -8525,12 +10039,12 @@ create or replace package body pkg_df_role_api as
         select count(*)
           into l_emp_cnt
           from employees e
-         where upper(e.emp_id) = upper(l_ra.emp_id)
+         where e.id = l_ra.emp_id
            and nvl(e.status, 0) = 1;
 
         if l_emp_cnt <> 1 then
             raise_application_error(-20627,
-                'Employee "' || upper(l_ra.emp_id) || '" must match exactly one active row in EMPLOYEES.');
+                'Employee ID "' || l_ra.emp_id || '" must match one active row in EMPLOYEES.');
         end if;
 
         if l_ra.active_yn = 'Y' then
@@ -8540,7 +10054,7 @@ create or replace package body pkg_df_role_api as
               from df_role_assignment x
              where x.assignment_id <> l_ra.assignment_id
                and x.role_id = l_ra.role_id
-               and upper(x.emp_id) = upper(l_ra.emp_id)
+               and x.emp_id = l_ra.emp_id
                and x.active_yn = 'Y'
                and nvl(x.company_id, -1)    = nvl(l_ra.company_id, -1)
                and nvl(x.unit_id, -1)       = nvl(l_ra.unit_id, -1)
@@ -8551,7 +10065,7 @@ create or replace package body pkg_df_role_api as
 
             if l_same_emp > 0 then
                 raise_application_error(-20628,
-                    'Employee "' || upper(l_ra.emp_id) ||
+                    'Employee ID "' || l_ra.emp_id ||
                     '" already has an overlapping active assignment for this role and exact organizational scope.');
             end if;
 
@@ -8599,6 +10113,8 @@ create or replace package body pkg_df_role_api as
           into l_total_roles, l_active_roles, l_covered_roles, l_unassigned_roles, l_curr_assignments
           from v_df_role_admin;
 
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
+
         apex_json.open_object('kpis');
         apex_json.write('total_roles',        l_total_roles);
         apex_json.write('active_roles',       l_active_roles);
@@ -8629,6 +10145,7 @@ create or replace package body pkg_df_role_api as
             apex_json.write('route_usage_count',         r.route_usage_count);
             apex_json.write('code_locked_yn',            r.code_locked_yn);
             apex_json.write('coverage_status',           r.coverage_status);
+            apex_json.write('can_delete_yn',             r.can_delete_yn);
             apex_json.write('created_by',                r.created_by);
             apex_json.write('created_at',                to_char(r.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -8676,6 +10193,8 @@ create or replace package body pkg_df_role_api as
           into l_unassigned_roles
           from v_df_role_admin
          where coverage_status = 'UNASSIGNED';
+
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
 
         apex_json.open_object('kpis');
         apex_json.write('total_assignments',    l_total_asg);
@@ -8729,7 +10248,8 @@ create or replace package body pkg_df_role_api as
             apex_json.write('role_code',           a.role_code);
             apex_json.write('role_name',           a.role_name);
             apex_json.write('emp_id',              a.emp_id);
-            apex_json.write('employee_name',       nvl(a.employee_name, a.emp_id));
+            apex_json.write('emp_code',            nvl(a.emp_code, to_char(a.emp_id)));
+            apex_json.write('employee_name',       nvl(a.employee_name, nvl(a.emp_code, to_char(a.emp_id))));
             apex_json.write('designation_name',    a.designation_name);
             apex_json.write('email',               a.email);
             apex_json.write('emp_active_yn',       a.emp_active_yn);
@@ -8751,6 +10271,8 @@ create or replace package body pkg_df_role_api as
                                                         else to_char(a.effective_to, 'DD-Mon-YYYY') end);
             apex_json.write('active_yn',           a.active_yn);
             apex_json.write('effective_status',    a.effective_status);
+            apex_json.write('tx_usage_count',      a.tx_usage_count);
+            apex_json.write('can_delete_yn',       a.can_delete_yn);
             apex_json.write('created_by',          a.created_by);
             apex_json.write('created_at',          to_char(a.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -8767,49 +10289,41 @@ create or replace package body pkg_df_role_api as
         apex_json.open_array('employees');
         if l_q is not null and length(l_q) >= 1 then
             for e in (
-                select emp_code, employee_name, designation_name, department_name, email,
-                       company_id, company_code, unit_id, unit_code,
-                       location_id, location_code, department_id
-                  from (
-                        select upper(emp.emp_id) emp_code,
-                               trim(emp.f_name || ' ' || emp.l_name) employee_name,
-                               trim(des.designation) designation_name,
-                               trim(dep.dept_name) department_name,
-                               emp.email,
-                               emp.com_id company_id,
-                               trim(co.code) company_code,
-                               emp.branch_id unit_id,
-                               trim(br.code) unit_code,
-                               emp.loc_id location_id,
-                               trim(loc.code) location_code,
-                               emp.dept_id department_id,
-                               row_number() over (
-                                   partition by upper(emp.emp_id)
-                                   order by emp.upd_date desc nulls last, emp.id desc
-                               ) rn
-                          from employees emp
-                          left join designations des on des.id = emp.desig_id
-                          left join departments dep on dep.id = emp.dept_id
-                          left join company co on co.id = emp.com_id
-                          left join branch_depo br on br.id = emp.branch_id
-                          left join branch_depo loc on loc.id = emp.loc_id
-                         where nvl(emp.status, 0) = 1
-                           and emp.emp_id is not null
-                           and (upper(emp.emp_id) like '%' || l_q || '%'
-                             or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
-                             or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
-                             or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
-                             or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
-                       )
-                 where rn = 1
-                 order by case when emp_code like l_q || '%' then 0 else 1 end,
-                          employee_name,
-                          emp_code
+                select emp.id employee_id,
+                       upper(emp.emp_id) emp_code,
+                       trim(emp.f_name || ' ' || emp.l_name) employee_name,
+                       trim(des.designation) designation_name,
+                       trim(dep.dept_name) department_name,
+                       emp.email,
+                       emp.com_id company_id,
+                       trim(co.code) company_code,
+                       emp.branch_id unit_id,
+                       trim(br.code) unit_code,
+                       emp.loc_id location_id,
+                       trim(loc.code) location_code,
+                       emp.dept_id department_id
+                  from employees emp
+                  left join designations des on des.id = emp.desig_id
+                  left join departments dep on dep.id = emp.dept_id
+                  left join company co on co.id = emp.com_id
+                  left join branch_depo br on br.id = emp.branch_id
+                  left join branch_depo loc on loc.id = emp.loc_id
+                 where nvl(emp.status, 0) = 1
+                   and (to_char(emp.id) = l_q
+                     or upper(emp.emp_id) like '%' || l_q || '%'
+                     or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
+                     or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
+                     or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
+                     or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
+                 order by case when upper(emp.emp_id) like l_q || '%' or to_char(emp.id) = l_q then 0 else 1 end,
+                          trim(emp.f_name || ' ' || emp.l_name),
+                          emp.id
                  fetch first 25 rows only
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',             e.emp_code);
-                apex_json.write('name',             nvl(e.employee_name, e.emp_code));
+                apex_json.write('id',               e.employee_id);
+                apex_json.write('code',             nvl(e.emp_code, to_char(e.employee_id)));
+                apex_json.write('name',             nvl(e.employee_name, nvl(e.emp_code, to_char(e.employee_id))));
                 apex_json.write('designation_name', e.designation_name);
                 apex_json.write('department_name',  e.department_name);
                 apex_json.write('email',            e.email);
@@ -9018,6 +10532,82 @@ create or replace package body pkg_df_role_api as
     end toggle_role_active;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Role (Only When Non-System and Zero References/Routes)
+    -- -------------------------------------------------------------------------
+    procedure delete_role(
+        p_role_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_role      df_role%rowtype;
+        l_cnt       number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_df_del_role;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete workflow roles');
+        l_started := true;
+
+        begin
+            select *
+              into l_role
+              from df_role
+             where role_id = p_role_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20615, 'Role not found: ' || p_role_id);
+        end;
+
+        if upper(l_role.role_code) in ('DEPT_HEAD', 'CONCERNED_ED') then
+            raise_application_error(-20635,
+                'System role "' || l_role.role_code || '" cannot be deleted.');
+        end if;
+
+        select count(*) into l_cnt from df_document_route where assigned_role_id = p_role_id;
+        if l_cnt > 0 then
+            raise_application_error(-20636,
+                'Cannot delete role "' || l_role.role_code || '" because ' || l_cnt ||
+                ' document route transaction(s) reference it. Deactivate it instead.');
+        end if;
+
+        select count(*) into l_cnt from df_role_assignment where role_id = p_role_id;
+        if l_cnt > 0 then
+            raise_application_error(-20637,
+                'Cannot delete role "' || l_role.role_code || '" because ' || l_cnt ||
+                ' role assignment(s) exist. Delete unused assignments first.');
+        end if;
+
+        select count(*) into l_cnt from df_delegation where role_id = p_role_id;
+        if l_cnt > 0 then
+            raise_application_error(-20638,
+                'Cannot delete role "' || l_role.role_code || '" because ' || l_cnt ||
+                ' delegation(s) reference it.');
+        end if;
+
+        select (select count(*) from df_workflow_step
+                 where actor_type = 'ROLE' and upper(actor_id) = upper(l_role.role_code)) +
+               (select count(*) from df_approval_rule_step
+                 where actor_type = 'ROLE' and upper(actor_id) = upper(l_role.role_code))
+          into l_cnt
+          from dual;
+        if l_cnt > 0 then
+            raise_application_error(-20639,
+                'Cannot delete role "' || l_role.role_code || '" because ' || l_cnt ||
+                ' workflow or approval policy step(s) reference it.');
+        end if;
+
+        delete from df_role where role_id = p_role_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_role;
+            raise;
+    end delete_role;
+
+    -- -------------------------------------------------------------------------
     -- Transactional Save: Role Assignment (DF_ROLE_ASSIGNMENT)
     -- -------------------------------------------------------------------------
     procedure save_role_assignment_json(
@@ -9027,7 +10617,8 @@ create or replace package body pkg_df_role_api as
         l_obj            json_object_t;
         l_asg_id         number;
         l_role_id        number;
-        l_emp_id         varchar2(30);
+        l_emp_raw        varchar2(60);
+        l_emp_id         number;
         l_company_id     number;
         l_company_code   varchar2(30);
         l_unit_id        number;
@@ -9052,7 +10643,24 @@ create or replace package body pkg_df_role_api as
         l_obj           := json_object_t.parse(p_payload);
         l_asg_id        := json_num(l_obj, 'assignment_id', 'Assignment ID');
         l_role_id       := json_num(l_obj, 'role_id', 'Role');
-        l_emp_id        := upper(substr(json_str(l_obj, 'emp_id'), 1, 30));
+        l_emp_raw       := trim(json_str(l_obj, 'emp_id'));
+        if l_emp_raw is not null then
+            if regexp_like(l_emp_raw, '^\d+$') then
+                l_emp_id := to_number(l_emp_raw);
+            else
+                begin
+                    select e.id into l_emp_id
+                      from employees e
+                     where upper(e.emp_id) = upper(l_emp_raw)
+                       and nvl(e.status, 0) = 1
+                       and rownum = 1;
+                exception
+                    when no_data_found then
+                        raise_application_error(-20627,
+                            'Employee "' || upper(l_emp_raw) || '" was not found as an active row in EMPLOYEES.');
+                end;
+            end if;
+        end if;
         l_company_id    := json_num(l_obj, 'company_id', 'Company');
         l_company_code  := substr(json_str(l_obj, 'company_code'), 1, 30);
         l_unit_id       := json_num(l_obj, 'unit_id', 'Unit');
@@ -9212,18 +10820,827 @@ create or replace package body pkg_df_role_api as
             raise;
     end toggle_assignment_active;
 
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Role Assignment (Only When No Route Transactions Used It)
+    -- -------------------------------------------------------------------------
+    procedure delete_role_assignment(
+        p_assignment_id in number,
+        p_emp_id        in number default null
+    ) is
+        l_ra      df_role_assignment%rowtype;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_df_del_role_asg;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete role assignments');
+        l_started := true;
+
+        begin
+            select *
+              into l_ra
+              from df_role_assignment
+             where assignment_id = p_assignment_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20630, 'Role assignment not found: ' || p_assignment_id);
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+          join df_document d on d.document_id = dr.document_id
+          left join employees ce on ce.id = d.creator_emp_id
+         where dr.assigned_role_id = l_ra.role_id
+           and (dr.assigned_emp_id = l_ra.emp_id or dr.delegated_from_emp_id = l_ra.emp_id)
+           and (l_ra.company_id is null or l_ra.company_id = nvl(d.company_id, ce.com_id))
+           and (l_ra.unit_id is null or l_ra.unit_id = nvl(d.unit_id, ce.branch_id))
+           and (l_ra.location_id is null or l_ra.location_id = nvl(d.location_id, ce.loc_id))
+           and (l_ra.department_id is null or l_ra.department_id = d.department_id or l_ra.department_id = ce.dept_id);
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20640,
+                'Cannot delete role assignment because ' || l_tx_cnt ||
+                ' document route transaction(s) have already used this assignment. Deactivate or end-date it instead.');
+        end if;
+
+        delete from df_role_assignment where assignment_id = p_assignment_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_role_asg;
+            raise;
+    end delete_role_assignment;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Delegation (Only When No Route Used This Delegation)
+    -- -------------------------------------------------------------------------
+    procedure delete_delegation(
+        p_delegation_id in number,
+        p_emp_id        in number default null
+    ) is
+        l_dl      df_delegation%rowtype;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_df_del_delegation;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete delegations');
+        l_started := true;
+
+        begin
+            select *
+              into l_dl
+              from df_delegation
+             where delegation_id = p_delegation_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20641, 'Delegation not found: ' || p_delegation_id);
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+         where dr.delegated_from_emp_id = l_dl.from_emp_id
+           and dr.assigned_emp_id = l_dl.to_emp_id
+           and (l_dl.role_id is null or dr.assigned_role_id = l_dl.role_id);
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20642,
+                'Cannot delete delegation because ' || l_tx_cnt ||
+                ' document route transaction(s) were delegated through it. Deactivate it instead.');
+        end if;
+
+        delete from df_delegation where delegation_id = p_delegation_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_delegation;
+            raise;
+    end delete_delegation;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete App User Alias (Only When No Document/History Used It)
+    -- -------------------------------------------------------------------------
+    procedure delete_app_user(
+        p_app_user_id in number,
+        p_emp_id      in number default null
+    ) is
+        l_au      df_app_user%rowtype;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_df_del_app_user;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete app user mappings');
+        l_started := true;
+
+        begin
+            select *
+              into l_au
+              from df_app_user
+             where app_user_id = p_app_user_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20643, 'App user mapping not found: ' || p_app_user_id);
+        end;
+
+        select (select count(*) from df_document where upper(created_by) = upper(l_au.app_username)) +
+               (select count(*) from df_action_history where upper(app_user) = upper(l_au.app_username))
+          into l_tx_cnt
+          from dual;
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20644,
+                'Cannot delete app user mapping "' || l_au.app_username || '" because ' || l_tx_cnt ||
+                ' document or history transaction(s) reference this username. Deactivate it instead.');
+        end if;
+
+        delete from df_app_user where app_user_id = p_app_user_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_app_user;
+            raise;
+    end delete_app_user;
+
 end pkg_df_role_api;
+/
+
+-- =============================================================================
+-- BEGIN: 21_super_admin_delete_guards.sql
+-- =============================================================================
+-- =============================================================================
+-- Database-Level Super Admin Delete Guards Across ALL DF_* Tables
+-- Policy enforced on every DF_* table (even for direct SQL / APEX Form / IG):
+--   1. Only Super Admin (active EMPLOYEES.USER_GRP = 1 / USER_GROUP 'Super Admin')
+--      may physically DELETE any DF_* record.
+--   2. Deletion is permitted ONLY when NO transaction has happened on that record.
+--   3. Submitted/routed/audited records (DF_DOCUMENT_ROUTE, DF_TASK,
+--      DF_DOCUMENT_VERSION, DF_DISTRIBUTION, non-draft DF_DOCUMENT and
+--      DF_ACTION_HISTORY) remain permanently non-deletable.
+--
+-- Safe for Oracle 19c / APEX 21.2 SQL Workshop, SQLcl, and SQL*Plus.
+-- Rerunnable / idempotent (CREATE OR REPLACE only).
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- 1. DF_DOCUMENT_TYPE
+-- -----------------------------------------------------------------------------
+create or replace trigger df_document_type_bd
+before delete on df_document_type
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete document types');
+
+    select count(*) into l_cnt from df_document where type_id = :old.type_id;
+    if l_cnt > 0 then
+        raise_application_error(-20535,
+            'Cannot delete Document Type "' || :old.type_code || '" because ' || l_cnt ||
+            ' document transaction(s) exist. Deactivate it instead.');
+    end if;
+
+    select count(*) into l_cnt from df_workflow where type_id = :old.type_id;
+    if l_cnt > 0 then
+        raise_application_error(-20536,
+            'Cannot delete Document Type "' || :old.type_code || '" because ' || l_cnt ||
+            ' workflow(s) reference it. Delete unused workflows first.');
+    end if;
+
+    select count(*) into l_cnt
+      from df_number_format
+     where type_id = :old.type_id
+       and (nvl(last_number, 0) > 0 or last_period is not null);
+    if l_cnt > 0 then
+        raise_application_error(-20537,
+            'Cannot delete Document Type "' || :old.type_code || '" because document serial numbers have already been issued.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 2. DF_NUMBER_FORMAT
+-- -----------------------------------------------------------------------------
+create or replace trigger df_number_format_bd
+before delete on df_number_format
+for each row
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete number formats');
+
+    if nvl(:old.last_number, 0) > 0 or :old.last_period is not null then
+        raise_application_error(-20538,
+            'Cannot delete Number Format because serial numbers have already been issued (Last #' ||
+            nvl(:old.last_number, 0) || ', period ' || nvl(:old.last_period, '-') || '). Deactivate it instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 3. DF_ITEM
+-- -----------------------------------------------------------------------------
+create or replace trigger df_item_bd
+before delete on df_item
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete items');
+
+    select (select count(*) from df_purchase where primary_item_id = :old.item_id) +
+           (select count(*) from df_purchase_item where item_id = :old.item_id)
+      into l_cnt
+      from dual;
+    if l_cnt > 0 then
+        raise_application_error(-20445,
+            'Cannot delete item "' || :old.item_code || '" because ' || l_cnt ||
+            ' procurement transaction(s) reference it. Deactivate it instead.');
+    end if;
+
+    select count(*) into l_cnt from df_approval_rule where item_id = :old.item_id;
+    if l_cnt > 0 then
+        raise_application_error(-20446,
+            'Cannot delete item "' || :old.item_code || '" because ' || l_cnt ||
+            ' approval policy rule(s) reference it.');
+    end if;
+
+    select count(*) into l_cnt
+      from df_workflow_condition
+     where field_name = 'ITEM_ID'
+       and (value1 = to_char(:old.item_id)
+         or value2 = to_char(:old.item_id)
+         or instr(',' || replace(value1, ' ', '') || ',', ',' || to_char(:old.item_id) || ',') > 0);
+    if l_cnt > 0 then
+        raise_application_error(-20447,
+            'Cannot delete item "' || :old.item_code || '" because ' || l_cnt ||
+            ' workflow step condition(s) reference it.');
+    end if;
+
+    select count(*) into l_cnt from df_item_expert where item_id = :old.item_id;
+    if l_cnt > 0 then
+        raise_application_error(-20448,
+            'Cannot delete item "' || :old.item_code || '" because ' || l_cnt ||
+            ' item expert assignment(s) exist. Delete unused expert assignments first.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 4. DF_ITEM_EXPERT
+-- -----------------------------------------------------------------------------
+create or replace trigger df_item_expert_bd
+before delete on df_item_expert
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete item expert assignments');
+
+    select count(*)
+      into l_cnt
+      from df_document_route dr
+      join df_document d on d.document_id = dr.document_id
+      join df_purchase p on p.document_id = d.document_id
+     where p.primary_item_id = :old.item_id
+       and (dr.assigned_emp_id = :old.emp_id or dr.delegated_from_emp_id = :old.emp_id)
+       and (:old.company_id is null or :old.company_id = d.company_id)
+       and (:old.unit_id is null or :old.unit_id = d.unit_id)
+       and (:old.location_id is null or :old.location_id = d.location_id);
+
+    if l_cnt > 0 then
+        raise_application_error(-20449,
+            'Cannot delete item expert assignment because ' || l_cnt ||
+            ' document route transaction(s) have already used this expert. Deactivate it instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 5. DF_ROLE
+-- -----------------------------------------------------------------------------
+create or replace trigger df_role_bd
+before delete on df_role
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete workflow roles');
+
+    if upper(:old.role_code) in ('DEPT_HEAD', 'CONCERNED_ED') then
+        raise_application_error(-20635,
+            'System role "' || :old.role_code || '" cannot be deleted.');
+    end if;
+
+    select count(*) into l_cnt from df_document_route where assigned_role_id = :old.role_id;
+    if l_cnt > 0 then
+        raise_application_error(-20636,
+            'Cannot delete role "' || :old.role_code || '" because ' || l_cnt ||
+            ' document route transaction(s) reference it. Deactivate it instead.');
+    end if;
+
+    select count(*) into l_cnt from df_role_assignment where role_id = :old.role_id;
+    if l_cnt > 0 then
+        raise_application_error(-20637,
+            'Cannot delete role "' || :old.role_code || '" because ' || l_cnt ||
+            ' role assignment(s) exist. Delete unused assignments first.');
+    end if;
+
+    select count(*) into l_cnt from df_delegation where role_id = :old.role_id;
+    if l_cnt > 0 then
+        raise_application_error(-20638,
+            'Cannot delete role "' || :old.role_code || '" because ' || l_cnt ||
+            ' delegation(s) reference it.');
+    end if;
+
+    select (select count(*) from df_workflow_step
+             where actor_type = 'ROLE' and upper(actor_id) = upper(:old.role_code)) +
+           (select count(*) from df_approval_rule_step
+             where actor_type = 'ROLE' and upper(actor_id) = upper(:old.role_code))
+      into l_cnt
+      from dual;
+    if l_cnt > 0 then
+        raise_application_error(-20639,
+            'Cannot delete role "' || :old.role_code || '" because ' || l_cnt ||
+            ' workflow or approval policy step(s) reference it.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 6. DF_ROLE_ASSIGNMENT
+-- -----------------------------------------------------------------------------
+create or replace trigger df_role_assignment_bd
+before delete on df_role_assignment
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete role assignments');
+
+    select count(*)
+      into l_cnt
+      from df_document_route dr
+      join df_document d on d.document_id = dr.document_id
+      left join employees ce on ce.id = d.creator_emp_id
+     where dr.assigned_role_id = :old.role_id
+       and (dr.assigned_emp_id = :old.emp_id or dr.delegated_from_emp_id = :old.emp_id)
+       and (:old.company_id is null or :old.company_id = nvl(d.company_id, ce.com_id))
+       and (:old.unit_id is null or :old.unit_id = nvl(d.unit_id, ce.branch_id))
+       and (:old.location_id is null or :old.location_id = nvl(d.location_id, ce.loc_id))
+       and (:old.department_id is null or :old.department_id = d.department_id or :old.department_id = ce.dept_id);
+
+    if l_cnt > 0 then
+        raise_application_error(-20640,
+            'Cannot delete role assignment because ' || l_cnt ||
+            ' document route transaction(s) have already used this assignment. Deactivate or end-date it instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 7. DF_DELEGATION
+-- -----------------------------------------------------------------------------
+create or replace trigger df_delegation_bd
+before delete on df_delegation
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete delegations');
+
+    select count(*)
+      into l_cnt
+      from df_document_route dr
+     where dr.delegated_from_emp_id = :old.from_emp_id
+       and dr.assigned_emp_id = :old.to_emp_id
+       and (:old.role_id is null or dr.assigned_role_id = :old.role_id);
+
+    if l_cnt > 0 then
+        raise_application_error(-20642,
+            'Cannot delete delegation because ' || l_cnt ||
+            ' document route transaction(s) were delegated through it. Deactivate it instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 8. DF_APP_USER
+-- -----------------------------------------------------------------------------
+create or replace trigger df_app_user_bd
+before delete on df_app_user
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete app user mappings');
+
+    select (select count(*) from df_document where upper(created_by) = upper(:old.app_username)) +
+           (select count(*) from df_action_history where upper(app_user) = upper(:old.app_username))
+      into l_cnt
+      from dual;
+
+    if l_cnt > 0 then
+        raise_application_error(-20644,
+            'Cannot delete app user mapping "' || :old.app_username || '" because ' || l_cnt ||
+            ' document or history transaction(s) reference this username. Deactivate it instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 9. DF_WORKFLOW
+-- -----------------------------------------------------------------------------
+create or replace trigger df_workflow_bd
+before delete on df_workflow
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete workflows');
+
+    select count(*) into l_cnt from df_document where workflow_id = :old.workflow_id;
+    if l_cnt > 0 then
+        raise_application_error(-20261,
+            'Cannot delete workflow "' || :old.workflow_code || ' v' || :old.version_no ||
+            '" because ' || l_cnt || ' document transaction(s) reference it. Deactivate it instead.');
+    end if;
+
+    select count(*)
+      into l_cnt
+      from df_document_route dr
+      join df_workflow_step s on s.step_id = dr.source_id
+     where dr.source_type = 'WORKFLOW_STEP'
+       and s.workflow_id = :old.workflow_id;
+    if l_cnt > 0 then
+        raise_application_error(-20262,
+            'Cannot delete workflow "' || :old.workflow_code || ' v' || :old.version_no ||
+            '" because ' || l_cnt || ' document route transaction(s) reference its steps.');
+    end if;
+
+    select count(*) into l_cnt from df_approval_rule where workflow_id = :old.workflow_id;
+    if l_cnt > 0 then
+        raise_application_error(-20263,
+            'Cannot delete workflow "' || :old.workflow_code || ' v' || :old.version_no ||
+            '" because ' || l_cnt || ' approval policy rule(s) are linked to it.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 10. DF_WORKFLOW_STEP
+-- -----------------------------------------------------------------------------
+create or replace trigger df_workflow_step_bd
+before delete on df_workflow_step
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete workflow steps');
+
+    select count(*)
+      into l_cnt
+      from df_document_route dr
+     where dr.source_type = 'WORKFLOW_STEP'
+       and dr.source_id = :old.step_id;
+
+    if l_cnt > 0 then
+        raise_application_error(-20329,
+            'Cannot delete workflow step "' || :old.step_name || '" because ' || l_cnt ||
+            ' document route transaction(s) reference it. Deactivate it instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 11. DF_WORKFLOW_CONDITION
+-- -----------------------------------------------------------------------------
+create or replace trigger df_workflow_condition_bd
+before delete on df_workflow_condition
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete workflow step conditions');
+
+    select count(*)
+      into l_cnt
+      from df_document_route dr
+     where dr.source_type = 'WORKFLOW_STEP'
+       and dr.source_id = :old.step_id;
+
+    if l_cnt > 0 then
+        raise_application_error(-20328,
+            'Cannot delete workflow condition because ' || l_cnt ||
+            ' document route transaction(s) reference its step. Deactivate the condition instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 12. DF_APPROVAL_RULE
+-- -----------------------------------------------------------------------------
+create or replace trigger df_approval_rule_bd
+before delete on df_approval_rule
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete approval policies');
+
+    select count(*)
+      into l_cnt
+      from df_document_route dr
+      join df_approval_rule_step s on s.rule_step_id = dr.source_id
+     where dr.source_type = 'APPROVAL_RULE'
+       and s.rule_id = :old.rule_id;
+
+    if l_cnt > 0 then
+        raise_application_error(-20125,
+            'Cannot delete approval policy "' || :old.rule_name || '" because ' || l_cnt ||
+            ' document route transaction(s) reference its steps. Deactivate it instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 13. DF_APPROVAL_RULE_STEP
+-- -----------------------------------------------------------------------------
+create or replace trigger df_approval_rule_step_bd
+before delete on df_approval_rule_step
+for each row
+declare
+    l_cnt number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete approval policy steps');
+
+    select count(*)
+      into l_cnt
+      from df_document_route dr
+     where dr.source_type = 'APPROVAL_RULE'
+       and dr.source_id = :old.rule_step_id;
+
+    if l_cnt > 0 then
+        raise_application_error(-20127,
+            'Cannot delete approval step "' || :old.step_name || '" because ' || l_cnt ||
+            ' document route transaction(s) reference it. Set it Inactive instead.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 14. DF_DOCUMENT (replaces 02_triggers.sql trigger to allow Super Admin
+--     deletion ONLY for unsubmitted DRAFT documents via PKG_DF_DOCUMENT.DELETE_DOCUMENT)
+-- -----------------------------------------------------------------------------
+create or replace trigger df_document_no_delete
+before delete on df_document
+for each row
+declare
+    l_cnt number;
+begin
+    if pkg_df_security.is_authorized_draft_delete <> 'Y' then
+        raise_application_error(-20091,
+            'Documents cannot be deleted directly. Only Super Admin may delete an unsubmitted DRAFT document via PKG_DF_DOCUMENT.DELETE_DOCUMENT; otherwise use CANCELLED status.');
+    end if;
+
+    if :old.current_status <> 'DRAFT'
+       or :old.document_no is not null
+       or :old.submitted_at is not null
+       or :old.approved_at is not null
+       or :old.closed_at is not null
+       or :old.current_route_id is not null then
+        raise_application_error(-20086,
+            'Cannot delete document #' || :old.document_id ||
+            ' because workflow transaction(s) have already occurred. Use CANCELLED status.');
+    end if;
+
+    select (select count(*) from df_document_route where document_id = :old.document_id) +
+           (select count(*) from df_task where document_id = :old.document_id) +
+           (select count(*) from df_document_version where document_id = :old.document_id) +
+           (select count(*) from df_distribution where document_id = :old.document_id)
+      into l_cnt
+      from dual;
+
+    if l_cnt > 0 then
+        raise_application_error(-20086,
+            'Cannot delete document #' || :old.document_id ||
+            ' because route, task, version, or distribution records exist.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 15. DF_ACTION_HISTORY (remains strictly immutable; allows deleting ONLY
+--     CREATED/UPDATED rows of an unsubmitted DRAFT inside PKG_DF_DOCUMENT.DELETE_DOCUMENT)
+-- -----------------------------------------------------------------------------
+create or replace trigger df_action_history_immutable
+before update or delete on df_action_history
+for each row
+declare
+    l_status df_document.current_status%type;
+    l_doc_no df_document.document_no%type;
+    l_sub_at df_document.submitted_at%type;
+begin
+    if updating then
+        raise_application_error(-20090,
+            'DF_ACTION_HISTORY is immutable; UPDATE is not allowed.');
+    end if;
+
+    if pkg_df_security.is_authorized_draft_delete <> 'Y' then
+        raise_application_error(-20090,
+            'DF_ACTION_HISTORY is immutable; DELETE is not allowed.');
+    end if;
+
+    if upper(:old.action_type) not in ('CREATED', 'UPDATED') then
+        raise_application_error(-20090,
+            'DF_ACTION_HISTORY cannot be deleted once workflow transactions exist.');
+    end if;
+
+    select current_status, document_no, submitted_at
+      into l_status, l_doc_no, l_sub_at
+      from df_document
+     where document_id = :old.document_id;
+
+    if l_status <> 'DRAFT' or l_doc_no is not null or l_sub_at is not null then
+        raise_application_error(-20090,
+            'DF_ACTION_HISTORY cannot be deleted for submitted documents.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 16. DF_PURCHASE (Super Admin only, unsubmitted DRAFT document only)
+-- -----------------------------------------------------------------------------
+create or replace trigger df_purchase_bd
+before delete on df_purchase
+for each row
+declare
+    l_status df_document.current_status%type;
+    l_doc_no df_document.document_no%type;
+    l_sub_at df_document.submitted_at%type;
+    l_cnt    number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete purchase details');
+
+    select current_status, document_no, submitted_at
+      into l_status, l_doc_no, l_sub_at
+      from df_document
+     where document_id = :old.document_id;
+
+    select (select count(*) from df_document_route where document_id = :old.document_id) +
+           (select count(*) from df_task where document_id = :old.document_id)
+      into l_cnt
+      from dual;
+
+    if l_status <> 'DRAFT' or l_doc_no is not null or l_sub_at is not null or l_cnt > 0 then
+        raise_application_error(-20086,
+            'Cannot delete purchase details because workflow transaction(s) have already occurred on document #' ||
+            :old.document_id || '.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 17. DF_PURCHASE_ITEM (Super Admin only, unsubmitted DRAFT document only)
+-- -----------------------------------------------------------------------------
+create or replace trigger df_purchase_item_bd
+before delete on df_purchase_item
+for each row
+declare
+    l_status df_document.current_status%type;
+    l_doc_no df_document.document_no%type;
+    l_sub_at df_document.submitted_at%type;
+    l_cnt    number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete purchase line items');
+
+    select current_status, document_no, submitted_at
+      into l_status, l_doc_no, l_sub_at
+      from df_document
+     where document_id = :old.document_id;
+
+    select (select count(*) from df_document_route where document_id = :old.document_id) +
+           (select count(*) from df_task where document_id = :old.document_id)
+      into l_cnt
+      from dual;
+
+    if l_status <> 'DRAFT' or l_doc_no is not null or l_sub_at is not null or l_cnt > 0 then
+        raise_application_error(-20086,
+            'Cannot delete purchase line item because workflow transaction(s) have already occurred on document #' ||
+            :old.document_id || '.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 18. DF_DOCUMENT_ATTACHMENT (Super Admin only, unsubmitted DRAFT document only)
+-- -----------------------------------------------------------------------------
+create or replace trigger df_document_attachment_bd
+before delete on df_document_attachment
+for each row
+declare
+    l_status df_document.current_status%type;
+    l_doc_no df_document.document_no%type;
+    l_sub_at df_document.submitted_at%type;
+    l_cnt    number;
+begin
+    pkg_df_security.assert_super_admin(p_action => 'delete document attachments');
+
+    select current_status, document_no, submitted_at
+      into l_status, l_doc_no, l_sub_at
+      from df_document
+     where document_id = :old.document_id;
+
+    select (select count(*) from df_document_route where document_id = :old.document_id) +
+           (select count(*) from df_task where document_id = :old.document_id)
+      into l_cnt
+      from dual;
+
+    if l_status <> 'DRAFT' or l_doc_no is not null or l_sub_at is not null or l_cnt > 0 then
+        raise_application_error(-20086,
+            'Cannot delete attachment because workflow transaction(s) have already occurred on document #' ||
+            :old.document_id || '.');
+    end if;
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 19. DF_DOCUMENT_VERSION (always non-deletable: versions exist only post-submit)
+-- -----------------------------------------------------------------------------
+create or replace trigger df_document_version_bd
+before delete on df_document_version
+begin
+    raise_application_error(-20094,
+        'Document version snapshots cannot be deleted because submission transactions have already occurred.');
+end;
+/
+
+-- -----------------------------------------------------------------------------
+-- 20. DF_DISTRIBUTION (always non-deletable: distributions occur only post-approval)
+-- -----------------------------------------------------------------------------
+create or replace trigger df_distribution_bd
+before delete on df_distribution
+begin
+    raise_application_error(-20095,
+        'Document distribution records cannot be deleted once sent.');
+end;
 /
 
 -- =============================================================================
 -- BEGIN: 12_validate_install.sql
 -- =============================================================================
 -- Safe for Oracle APEX SQL Workshop (SQL Commands / SQL Scripts), SQLcl, and SQL*Plus.
--- Verifies v2 schema columns and that all workflow packages, triggers, and views are VALID.
+-- Verifies v2 schema columns, EMPLOYEES.ID numeric columns and FKs, and that all
+-- workflow packages, triggers, and views are VALID.
 
 declare
     l_errors number := 0;
     l_cnt    number;
+
+    procedure check_emp_num_col(p_table varchar2, p_col varchar2, p_fk varchar2) is
+        l_dt varchar2(30);
+        l_fk number;
+    begin
+        begin
+            select data_type into l_dt
+              from user_tab_columns
+             where table_name = upper(p_table)
+               and column_name = upper(p_col);
+        exception
+            when no_data_found then
+                l_dt := 'MISSING';
+        end;
+
+        if l_dt <> 'NUMBER' then
+            l_errors := l_errors + 1;
+            dbms_output.put_line('INVALID COLUMN TYPE: ' || p_table || '.' || p_col ||
+                                 ' is ' || l_dt || ' (expected NUMBER referencing EMPLOYEES.ID).');
+        end if;
+
+        select count(*) into l_fk
+          from user_constraints
+         where table_name = upper(p_table)
+           and constraint_name = upper(p_fk)
+           and constraint_type = 'R'
+           and status = 'ENABLED';
+        if l_fk = 0 then
+            l_errors := l_errors + 1;
+            dbms_output.put_line('MISSING/DISABLED FK: ' || p_table || '.' || p_fk ||
+                                 ' -> EMPLOYEES(ID).');
+        end if;
+    end;
 begin
     -- Check required v2 schema columns
     select count(*) into l_cnt
@@ -9244,6 +11661,25 @@ begin
         dbms_output.put_line('MISSING COLUMN: DF_DOCUMENT_ROUTE.ROUTE_VERSION_NO (run 17_deploy_engine_v2.sql).');
     end if;
 
+    -- Verify all 17 employee reference columns across all 11 DF_* tables are NUMBER + FK -> EMPLOYEES(ID)
+    check_emp_num_col('DF_APP_USER',           'EMP_ID',                  'DF_APP_USER_FK1');
+    check_emp_num_col('DF_ROLE_ASSIGNMENT',    'EMP_ID',                  'DF_ROLE_ASSIGNMENT_FK2');
+    check_emp_num_col('DF_DELEGATION',         'FROM_EMP_ID',             'DF_DELEGATION_FK2');
+    check_emp_num_col('DF_DELEGATION',         'TO_EMP_ID',               'DF_DELEGATION_FK3');
+    check_emp_num_col('DF_ITEM_EXPERT',        'EMP_ID',                  'DF_ITEM_EXPERT_FK2');
+    check_emp_num_col('DF_WORKFLOW_STEP',      'ACTOR_EMP_ID',            'DF_WORKFLOW_STEP_FK2');
+    check_emp_num_col('DF_APPROVAL_RULE_STEP', 'ACTOR_EMP_ID',            'DF_APPROVAL_RULE_STEP_FK2');
+    check_emp_num_col('DF_DOCUMENT',           'CREATOR_EMP_ID',          'DF_DOCUMENT_FK4');
+    check_emp_num_col('DF_DOCUMENT',           'CURRENT_ASSIGNEE_EMP_ID', 'DF_DOCUMENT_FK5');
+    check_emp_num_col('DF_DOCUMENT_ROUTE',     'ASSIGNED_EMP_ID',         'DF_DOCUMENT_ROUTE_FK3');
+    check_emp_num_col('DF_DOCUMENT_ROUTE',     'DELEGATED_FROM_EMP_ID',   'DF_DOCUMENT_ROUTE_FK4');
+    check_emp_num_col('DF_TASK',               'ASSIGNED_TO_EMP_ID',      'DF_TASK_FK5');
+    check_emp_num_col('DF_TASK',               'ASSIGNED_BY_EMP_ID',      'DF_TASK_FK6');
+    check_emp_num_col('DF_ACTION_HISTORY',     'ACTION_BY_EMP_ID',        'DF_ACTION_HISTORY_FK5');
+    check_emp_num_col('DF_ACTION_HISTORY',     'ACTION_TO_EMP_ID',        'DF_ACTION_HISTORY_FK6');
+    check_emp_num_col('DF_DISTRIBUTION',       'RECIPIENT_EMP_ID',        'DF_DISTRIBUTION_FK2');
+    check_emp_num_col('DF_DISTRIBUTION',       'SENT_BY_EMP_ID',          'DF_DISTRIBUTION_FK3');
+
     for e in (
         select name, type, line, position, text
           from user_errors
@@ -9252,7 +11688,16 @@ begin
                         'DF_DOCUMENT_NO_DELETE','DF_ROUTE_NO_DELETE','DF_TASK_NO_DELETE',
                         'DF_TASK_NO_NESTED_REVIEW','DF_APP_USER_EMPLOYEE_CK',
                         'DF_ROLE_ASSIGNMENT_EMPLOYEE_CK','DF_ITEM_EXPERT_EMPLOYEE_CK',
-                        'DF_DELEGATION_EMPLOYEE_CK')
+                        'DF_DELEGATION_EMPLOYEE_CK','DF_WORKFLOW_STEP_ACTOR_BIU',
+                        'DF_APPROVAL_RULE_STEP_ACTOR_BIU',
+                        'DF_DOCUMENT_TYPE_BD','DF_NUMBER_FORMAT_BD','DF_ITEM_BD',
+                        'DF_ITEM_EXPERT_BD','DF_ROLE_BD','DF_ROLE_ASSIGNMENT_BD',
+                        'DF_DELEGATION_BD','DF_APP_USER_BD','DF_WORKFLOW_BD',
+                        'DF_WORKFLOW_STEP_BD','DF_WORKFLOW_CONDITION_BD',
+                        'DF_APPROVAL_RULE_BD','DF_APPROVAL_RULE_STEP_BD',
+                        'DF_PURCHASE_BD','DF_PURCHASE_ITEM_BD',
+                        'DF_DOCUMENT_ATTACHMENT_BD','DF_DOCUMENT_VERSION_BD',
+                        'DF_DISTRIBUTION_BD')
          order by name, sequence
     ) loop
         l_errors := l_errors + 1;
@@ -9269,7 +11714,16 @@ begin
                     'DF_DOCUMENT_NO_DELETE','DF_ROUTE_NO_DELETE','DF_TASK_NO_DELETE',
                     'DF_TASK_NO_NESTED_REVIEW','DF_APP_USER_EMPLOYEE_CK',
                     'DF_ROLE_ASSIGNMENT_EMPLOYEE_CK','DF_ITEM_EXPERT_EMPLOYEE_CK',
-                    'DF_DELEGATION_EMPLOYEE_CK'))
+                    'DF_DELEGATION_EMPLOYEE_CK','DF_WORKFLOW_STEP_ACTOR_BIU',
+                    'DF_APPROVAL_RULE_STEP_ACTOR_BIU',
+                    'DF_DOCUMENT_TYPE_BD','DF_NUMBER_FORMAT_BD','DF_ITEM_BD',
+                    'DF_ITEM_EXPERT_BD','DF_ROLE_BD','DF_ROLE_ASSIGNMENT_BD',
+                    'DF_DELEGATION_BD','DF_APP_USER_BD','DF_WORKFLOW_BD',
+                    'DF_WORKFLOW_STEP_BD','DF_WORKFLOW_CONDITION_BD',
+                    'DF_APPROVAL_RULE_BD','DF_APPROVAL_RULE_STEP_BD',
+                    'DF_PURCHASE_BD','DF_PURCHASE_ITEM_BD',
+                    'DF_DOCUMENT_ATTACHMENT_BD','DF_DOCUMENT_VERSION_BD',
+                    'DF_DISTRIBUTION_BD'))
     ) loop
         l_errors := l_errors + 1;
         dbms_output.put_line('INVALID: ' || o.object_type || ' ' || o.object_name);
@@ -9278,6 +11732,7 @@ begin
     if l_errors > 0 then
         raise_application_error(-20999, 'Workflow installation has ' || l_errors || ' compilation/validation errors.');
     end if;
-    dbms_output.put_line('OK: Schema v2 columns and all workflow packages, triggers, and views are VALID.');
+    dbms_output.put_line('OK: Schema v2 columns, all 17 EMPLOYEES.ID FKs, packages, triggers, and views are VALID.');
 end;
 /
+

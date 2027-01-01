@@ -1,28 +1,28 @@
 -- Normalized Document Approval Workflow schema for Oracle 19c / APEX.
 -- Design choices: cumulative approval, one-level review, no external recipient.
 
-create sequence df_role_seq start with 1000 nocache;
-create sequence df_document_type_seq start with 1000 nocache;
-create sequence df_app_user_seq start with 1000 nocache;
-create sequence df_role_assignment_seq start with 1000 nocache;
-create sequence df_delegation_seq start with 1000 nocache;
-create sequence df_item_seq start with 1000 nocache;
-create sequence df_item_expert_seq start with 1000 nocache;
-create sequence df_workflow_seq start with 1000 nocache;
-create sequence df_workflow_step_seq start with 1000 nocache;
-create sequence df_workflow_condition_seq start with 1000 nocache;
-create sequence df_approval_rule_seq start with 1000 nocache;
-create sequence df_approval_rule_step_seq start with 1000 nocache;
-create sequence df_number_format_seq start with 1000 nocache;
-create sequence df_document_seq start with 1000 nocache;
-create sequence df_purchase_seq start with 1000 nocache;
-create sequence df_purchase_item_seq start with 1000 nocache;
-create sequence df_document_version_seq start with 1000 nocache;
-create sequence df_attachment_seq start with 1000 nocache;
-create sequence df_route_seq start with 1000 nocache;
-create sequence df_task_seq start with 1000 nocache;
-create sequence df_action_history_seq start with 1000 nocache;
-create sequence df_distribution_seq start with 1000 nocache;
+create sequence df_role_seq;
+create sequence df_document_type_seq;
+create sequence df_app_user_seq;
+create sequence df_role_assignment_seq;
+create sequence df_delegation_seq;
+create sequence df_item_seq;
+create sequence df_item_expert_seq;
+create sequence df_workflow_seq;
+create sequence df_workflow_step_seq;
+create sequence df_workflow_condition_seq;
+create sequence df_approval_rule_seq;
+create sequence df_approval_rule_step_seq;
+create sequence df_number_format_seq;
+create sequence df_document_seq;
+create sequence df_purchase_seq;
+create sequence df_purchase_item_seq;
+create sequence df_document_version_seq;
+create sequence df_attachment_seq;
+create sequence df_route_seq;
+create sequence df_task_seq;
+create sequence df_action_history_seq;
+create sequence df_distribution_seq;
 
 create table df_role (
     role_id       number default df_role_seq.nextval not null,
@@ -60,19 +60,20 @@ create table df_document_type (
 create table df_app_user (
     app_user_id   number default df_app_user_seq.nextval not null,
     app_username  varchar2(255) not null,
-    emp_id        varchar2(30) not null,
+    emp_id        number not null,
     active_yn     varchar2(1) default 'Y' not null,
     created_at    timestamp with local time zone default systimestamp not null,
     constraint df_app_user_pk primary key (app_user_id),
     constraint df_app_user_u1 unique (app_username),
     constraint df_app_user_u2 unique (emp_id),
+    constraint df_app_user_fk1 foreign key (emp_id) references employees(id),
     constraint df_app_user_active_ck check (active_yn in ('Y','N'))
 );
 
 create table df_role_assignment (
     assignment_id  number default df_role_assignment_seq.nextval not null,
     role_id        number not null,
-    emp_id         varchar2(30) not null,
+    emp_id         number not null,
     company_id     number,
     company_code   varchar2(30),
     unit_id        number,
@@ -89,14 +90,15 @@ create table df_role_assignment (
     created_at     timestamp with local time zone default systimestamp not null,
     constraint df_role_assignment_pk primary key (assignment_id),
     constraint df_role_assignment_fk1 foreign key (role_id) references df_role(role_id),
+    constraint df_role_assignment_fk2 foreign key (emp_id) references employees(id),
     constraint df_role_assignment_dates_ck check (effective_to is null or effective_to >= effective_from),
     constraint df_role_assignment_active_ck check (active_yn in ('Y','N'))
 );
 
 create table df_delegation (
     delegation_id number default df_delegation_seq.nextval not null,
-    from_emp_id   varchar2(30) not null,
-    to_emp_id     varchar2(30) not null,
+    from_emp_id   number not null,
+    to_emp_id     number not null,
     role_id       number,
     start_date    date not null,
     end_date      date not null,
@@ -106,6 +108,8 @@ create table df_delegation (
     created_at    timestamp with local time zone default systimestamp not null,
     constraint df_delegation_pk primary key (delegation_id),
     constraint df_delegation_fk1 foreign key (role_id) references df_role(role_id),
+    constraint df_delegation_fk2 foreign key (from_emp_id) references employees(id),
+    constraint df_delegation_fk3 foreign key (to_emp_id) references employees(id),
     constraint df_delegation_dates_ck check (end_date >= start_date),
     constraint df_delegation_self_ck check (from_emp_id <> to_emp_id),
     constraint df_delegation_active_ck check (active_yn in ('Y','N'))
@@ -135,7 +139,7 @@ create table df_item (
 create table df_item_expert (
     item_expert_id number default df_item_expert_seq.nextval not null,
     item_id        number not null,
-    emp_id         varchar2(30) not null,
+    emp_id         number not null,
     company_id     number,
     company_code   varchar2(30),
     unit_id        number,
@@ -151,6 +155,7 @@ create table df_item_expert (
     created_at     timestamp with local time zone default systimestamp not null,
     constraint df_item_expert_pk primary key (item_expert_id),
     constraint df_item_expert_fk1 foreign key (item_id) references df_item(item_id),
+    constraint df_item_expert_fk2 foreign key (emp_id) references employees(id),
     constraint df_item_expert_dates_ck check (effective_to is null or effective_to >= effective_from),
     constraint df_item_expert_flags_ck check (primary_yn in ('Y','N') and active_yn in ('Y','N'))
 );
@@ -190,6 +195,7 @@ create table df_workflow_step (
     step_type         varchar2(20) not null,
     actor_type        varchar2(30) not null,
     actor_id          varchar2(60),
+    actor_emp_id      number,
     action_required   varchar2(20) default 'FORWARD' not null,
     mandatory_yn      varchar2(1) default 'Y' not null,
     can_review_yn     varchar2(1) default 'Y' not null,
@@ -201,8 +207,10 @@ create table df_workflow_step (
     constraint df_workflow_step_pk primary key (step_id),
     constraint df_workflow_step_u1 unique (workflow_id, step_no),
     constraint df_workflow_step_fk1 foreign key (workflow_id) references df_workflow(workflow_id),
+    constraint df_workflow_step_fk2 foreign key (actor_emp_id) references employees(id),
     constraint df_workflow_step_type_ck check (step_type in ('REVIEW','RECOMMEND','CHECK','APPROVAL','FINAL_APPROVAL')),
     constraint df_workflow_step_actor_ck check (actor_type in ('EMPLOYEE','ROLE','DEPT_HEAD','ITEM_EXPERT','CONCERNED_ED','DOCUMENT_CREATOR')),
+    constraint df_workflow_step_actor_emp_ck check ((actor_type = 'EMPLOYEE' and actor_emp_id is not null) or (actor_type <> 'EMPLOYEE' and actor_emp_id is null)),
     constraint df_workflow_step_action_ck check (action_required in ('FORWARD','RECOMMEND','APPROVE')),
     constraint df_workflow_step_flags_ck check (mandatory_yn in ('Y','N') and can_review_yn in ('Y','N') and can_return_yn in ('Y','N') and can_reject_yn in ('Y','N') and active_yn in ('Y','N'))
 );
@@ -265,6 +273,7 @@ create table df_approval_rule_step (
     step_name       varchar2(150) not null,
     actor_type      varchar2(30) not null,
     actor_id        varchar2(60),
+    actor_emp_id    number,
     action_required varchar2(20) default 'APPROVE' not null,
     approval_limit  number,
     can_review_yn   varchar2(1) default 'Y' not null,
@@ -274,7 +283,9 @@ create table df_approval_rule_step (
     constraint df_approval_rule_step_pk primary key (rule_step_id),
     constraint df_approval_rule_step_u1 unique (rule_id, step_no),
     constraint df_approval_rule_step_fk1 foreign key (rule_id) references df_approval_rule(rule_id),
+    constraint df_approval_rule_step_fk2 foreign key (actor_emp_id) references employees(id),
     constraint df_approval_rule_step_actor_ck check (actor_type in ('EMPLOYEE','ROLE','DEPT_HEAD','ITEM_EXPERT','CONCERNED_ED','DOCUMENT_CREATOR')),
+    constraint df_apr_rule_step_actor_emp_ck check ((actor_type = 'EMPLOYEE' and actor_emp_id is not null) or (actor_type <> 'EMPLOYEE' and actor_emp_id is null)),
     constraint df_apr_rule_step_action_ck check (action_required in ('FORWARD','RECOMMEND','APPROVE')),
     constraint df_approval_rule_step_flags_ck check (can_review_yn in ('Y','N') and can_return_yn in ('Y','N') and can_reject_yn in ('Y','N') and active_yn in ('Y','N')),
     constraint df_approval_rule_step_limit_ck check (approval_limit is null or approval_limit >= 0)
@@ -308,7 +319,7 @@ create table df_document (
     workflow_id             number,
     subject                 varchar2(500) not null,
     body_clob               clob,
-    creator_emp_id          varchar2(30) not null,
+    creator_emp_id          number not null,
     department_id           number,
     department_code         varchar2(200),
     unit_id                 number,
@@ -322,7 +333,7 @@ create table df_document (
     confidentiality_level   varchar2(20) default 'NORMAL' not null,
     current_status          varchar2(20) default 'DRAFT' not null,
     current_route_id        number,
-    current_assignee_emp_id varchar2(30),
+    current_assignee_emp_id number,
     total_amount            number,
     currency_code           varchar2(3) default 'BDT',
     submitted_at            timestamp with local time zone,
@@ -340,6 +351,8 @@ create table df_document (
     constraint df_document_u2 unique (legacy_df_slno),
     constraint df_document_fk1 foreign key (type_id) references df_document_type(type_id),
     constraint df_document_fk2 foreign key (workflow_id) references df_workflow(workflow_id),
+    constraint df_document_fk4 foreign key (creator_emp_id) references employees(id),
+    constraint df_document_fk5 foreign key (current_assignee_emp_id) references employees(id),
     constraint df_document_status_ck check (current_status in ('DRAFT','SUBMITTED','IN_PROCESS','UNDER_REVIEW','RETURNED','REJECTED','APPROVED','CLOSED','CANCELLED')),
     constraint df_document_priority_ck check (priority_code in ('LOW','NORMAL','HIGH','URGENT')),
     constraint df_document_conf_ck check (confidentiality_level in ('NORMAL','CONFIDENTIAL','RESTRICTED','MANAGEMENT_ONLY')),
@@ -417,9 +430,9 @@ create table df_document_route (
     step_name         varchar2(150) not null,
     step_type         varchar2(20) not null,
     action_required   varchar2(20) not null,
-    assigned_emp_id   varchar2(30) not null,
+    assigned_emp_id   number not null,
     assigned_role_id  number,
-    delegated_from_emp_id varchar2(30),
+    delegated_from_emp_id number,
     status            varchar2(20) default 'WAITING' not null,
     can_review_yn     varchar2(1) default 'Y' not null,
     can_return_yn     varchar2(1) default 'Y' not null,
@@ -431,6 +444,8 @@ create table df_document_route (
     constraint df_document_route_u1 unique (document_id, route_version_no, step_no),
     constraint df_document_route_fk1 foreign key (document_id) references df_document(document_id),
     constraint df_document_route_fk2 foreign key (assigned_role_id) references df_role(role_id),
+    constraint df_document_route_fk3 foreign key (assigned_emp_id) references employees(id),
+    constraint df_document_route_fk4 foreign key (delegated_from_emp_id) references employees(id),
     constraint df_document_route_source_ck check (source_type in ('WORKFLOW_STEP','APPROVAL_RULE')),
     constraint df_document_route_type_ck check (step_type in ('REVIEW','RECOMMEND','CHECK','APPROVAL','FINAL_APPROVAL')),
     constraint df_document_route_action_ck check (action_required in ('FORWARD','RECOMMEND','APPROVE')),
@@ -443,8 +458,8 @@ create table df_task (
     document_id         number not null,
     route_id            number,
     task_type           varchar2(20) not null,
-    assigned_to_emp_id  varchar2(30) not null,
-    assigned_by_emp_id  varchar2(30),
+    assigned_to_emp_id  number not null,
+    assigned_by_emp_id  number,
     status              varchar2(20) default 'PENDING' not null,
     assigned_at         timestamp with local time zone default systimestamp not null,
     due_at              timestamp with local time zone,
@@ -458,6 +473,8 @@ create table df_task (
     constraint df_task_fk2 foreign key (route_id) references df_document_route(route_id),
     constraint df_task_fk3 foreign key (parent_task_id) references df_task(task_id),
     constraint df_task_fk4 foreign key (return_to_task_id) references df_task(task_id),
+    constraint df_task_fk5 foreign key (assigned_to_emp_id) references employees(id),
+    constraint df_task_fk6 foreign key (assigned_by_emp_id) references employees(id),
     constraint df_task_type_ck check (task_type in ('WORKFLOW','REVIEW')),
     constraint df_task_status_ck check (status in ('PENDING','COMPLETED','CANCELLED','RETURNED','WAITING_REVIEW')),
     constraint df_task_review_parent_ck check ((task_type = 'REVIEW' and parent_task_id is not null) or (task_type = 'WORKFLOW' and parent_task_id is null))
@@ -469,8 +486,8 @@ create table df_action_history (
     route_id        number,
     task_id         number,
     action_type     varchar2(30) not null,
-    action_by_emp_id varchar2(30) not null,
-    action_to_emp_id varchar2(30),
+    action_by_emp_id number not null,
+    action_to_emp_id number,
     action_at       timestamp with local time zone default systimestamp not null,
     from_status     varchar2(30),
     to_status       varchar2(30),
@@ -483,17 +500,19 @@ create table df_action_history (
     constraint df_action_history_fk1 foreign key (document_id) references df_document(document_id),
     constraint df_action_history_fk2 foreign key (route_id) references df_document_route(route_id),
     constraint df_action_history_fk3 foreign key (task_id) references df_task(task_id),
-    constraint df_action_history_fk4 foreign key (parent_action_id) references df_action_history(action_id)
+    constraint df_action_history_fk4 foreign key (parent_action_id) references df_action_history(action_id),
+    constraint df_action_history_fk5 foreign key (action_by_emp_id) references employees(id),
+    constraint df_action_history_fk6 foreign key (action_to_emp_id) references employees(id)
 );
 
 create table df_distribution (
     distribution_id  number default df_distribution_seq.nextval not null,
     document_id       number not null,
     recipient_type    varchar2(20) not null,
-    recipient_emp_id  varchar2(30),
+    recipient_emp_id  number,
     recipient_dept_id number,
     recipient_dept_code varchar2(200),
-    sent_by_emp_id    varchar2(30) not null,
+    sent_by_emp_id    number not null,
     sent_at           timestamp with local time zone default systimestamp not null,
     delivery_status   varchar2(20) default 'UNREAD' not null,
     viewed_at         timestamp with local time zone,
@@ -501,6 +520,8 @@ create table df_distribution (
     message           varchar2(2000),
     constraint df_distribution_pk primary key (distribution_id),
     constraint df_distribution_fk1 foreign key (document_id) references df_document(document_id),
+    constraint df_distribution_fk2 foreign key (recipient_emp_id) references employees(id),
+    constraint df_distribution_fk3 foreign key (sent_by_emp_id) references employees(id),
     constraint df_distribution_type_ck check (recipient_type in ('EMPLOYEE','DEPARTMENT')),
     constraint df_distribution_recipient_ck check (
         (recipient_type = 'EMPLOYEE' and recipient_emp_id is not null
@@ -514,9 +535,11 @@ alter table df_document add constraint df_document_fk3
 
 create index df_role_assignment_i1 on df_role_assignment(
     role_id, company_id, unit_id, location_id, department_id, active_yn);
+create index df_role_assignment_i2 on df_role_assignment(emp_id, active_yn);
 create index df_delegation_i1 on df_delegation(from_emp_id, active_yn, start_date, end_date);
 create index df_item_expert_i1 on df_item_expert(
     item_id, company_id, unit_id, location_id, active_yn);
+create index df_item_expert_i2 on df_item_expert(emp_id, active_yn);
 create index df_workflow_i1 on df_workflow(
     type_id, company_id, unit_id, location_id, department_id, active_yn);
 create index df_approval_rule_i1 on df_approval_rule(workflow_id, active_yn, min_amount, max_amount);
@@ -539,14 +562,21 @@ create unique index df_task_u_active_workflow on df_task(
 create unique index df_task_u_pending_review on df_task(
     case when task_type = 'REVIEW' and status = 'PENDING' then parent_task_id end);
 
-comment on column df_document.creator_emp_id is 'EMPLOYEES.EMP_ID business employee code';
+comment on column df_document.creator_emp_id is 'Numeric EMPLOYEES.ID primary key reference';
+comment on column df_document.current_assignee_emp_id is 'Numeric EMPLOYEES.ID primary key reference';
 comment on column df_document.department_id is 'Numeric EMPLOYEES.DEPT_ID-compatible department identifier';
 comment on column df_document.unit_id is 'Numeric EMPLOYEES.BRANCH_ID-compatible unit/branch identifier';
 comment on column df_document.company_id is 'Numeric EMPLOYEES.COM_ID-compatible company identifier';
 comment on column df_document.location_id is 'Numeric EMPLOYEES.LOC_ID-compatible location identifier';
 comment on column df_document.total_amount is 'Approximate / estimated total amount (used for Pre-Procurement Note approval ladder)';
 comment on column df_purchase.total_amount is 'Approximate / estimated purchase amount in currency_code';
-comment on column df_role_assignment.emp_id is 'EMPLOYEES.EMP_ID business employee code';
+comment on column df_app_user.emp_id is 'Numeric EMPLOYEES.ID primary key reference';
+comment on column df_role_assignment.emp_id is 'Numeric EMPLOYEES.ID primary key reference';
+comment on column df_item_expert.emp_id is 'Numeric EMPLOYEES.ID primary key reference';
+comment on column df_delegation.from_emp_id is 'Numeric EMPLOYEES.ID primary key reference';
+comment on column df_delegation.to_emp_id is 'Numeric EMPLOYEES.ID primary key reference';
+comment on column df_workflow_step.actor_emp_id is 'Numeric EMPLOYEES.ID primary key reference when ACTOR_TYPE = EMPLOYEE';
+comment on column df_approval_rule_step.actor_emp_id is 'Numeric EMPLOYEES.ID primary key reference when ACTOR_TYPE = EMPLOYEE';
 comment on column df_role_assignment.department_id is 'Numeric EMPLOYEES.DEPT_ID-compatible scope';
 comment on column df_role_assignment.unit_id is 'Numeric EMPLOYEES.BRANCH_ID-compatible scope';
 comment on column df_role_assignment.company_id is 'Numeric EMPLOYEES.COM_ID-compatible scope';

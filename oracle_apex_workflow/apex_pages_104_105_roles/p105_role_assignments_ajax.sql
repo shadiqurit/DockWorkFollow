@@ -1,6 +1,7 @@
 -- =============================================================================
 -- Page 105 - Role Assignments AJAX Callbacks (Processing -> Ajax Callback)
--- Apply Authorization Scheme: WORKFLOW_ADMIN on all four callbacks.
+-- Apply Authorization Scheme: WORKFLOW_ADMIN on all five callbacks.
+-- Note: DELETE_ROLE_ASSIGNMENT enforces Super Admin ONLY (EMPLOYEES.USER_GRP = 1).
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
@@ -108,6 +109,29 @@ begin
     apex_json.open_object;
     apex_json.write('ok', true);
     pkg_df_role_api.write_employee_search_json(p_query => apex_application.g_x01);
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 5. Ajax Callback Name: DELETE_ROLE_ASSIGNMENT (Super Admin Only, No Transactions)
+-- -----------------------------------------------------------------------------
+declare
+    l_asg_id number := to_number(apex_application.g_x01);
+begin
+    pkg_df_role_api.delete_role_assignment(p_assignment_id => l_asg_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('assignment_id', l_asg_id);
+    apex_json.write('message', 'Role assignment deleted permanently.');
+    pkg_df_role_api.write_role_assignments_data_json;
     apex_json.close_object;
 exception
     when others then

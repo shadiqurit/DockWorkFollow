@@ -3,7 +3,7 @@ create or replace package pkg_df_document authid definer as
         p_type_id               in number,
         p_subject               in varchar2,
         p_body_clob             in clob,
-        p_creator_emp_id        in varchar2,
+        p_creator_emp_id        in number,
         p_department_id         in number default null,
         p_unit_id               in number default null,
         p_company_id            in number default null,
@@ -21,7 +21,7 @@ create or replace package pkg_df_document authid definer as
 
     procedure update_draft(
         p_document_id   in number,
-        p_emp_id        in varchar2,
+        p_emp_id        in number,
         p_subject       in varchar2,
         p_body_clob     in clob,
         p_total_amount  in number,
@@ -29,7 +29,7 @@ create or replace package pkg_df_document authid definer as
 
     procedure save_purchase(
         p_document_id    in number,
-        p_emp_id         in varchar2,
+        p_emp_id         in number,
         p_primary_item_id in number,
         p_purchase_type  in varchar2,
         p_total_amount   in number,
@@ -39,11 +39,23 @@ create or replace package pkg_df_document authid definer as
 
     procedure add_purchase_item(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_item_id     in number,
         p_description in varchar2,
         p_qty         in number,
         p_unit_price  in number);
+
+    procedure delete_purchase_item(
+        p_purchase_item_id in number,
+        p_emp_id           in number default null);
+
+    procedure delete_attachment(
+        p_attachment_id in number,
+        p_emp_id        in number default null);
+
+    procedure delete_document(
+        p_document_id in number,
+        p_emp_id      in number default null);
 
     procedure create_version(
         p_document_id  in number,
@@ -60,7 +72,7 @@ end pkg_df_document;
 /
 
 create or replace package body pkg_df_document as
-    procedure assert_editable(p_document_id number, p_emp_id varchar2) is
+    procedure assert_editable(p_document_id number, p_emp_id number) is
         l_creator df_document.creator_emp_id%type;
         l_status  df_document.current_status%type;
     begin
@@ -69,7 +81,7 @@ create or replace package body pkg_df_document as
           from df_document
          where document_id = p_document_id
          for update;
-        if upper(l_creator) <> upper(trim(p_emp_id)) then
+        if l_creator <> p_emp_id then
             raise_application_error(-20010, 'Only the document creator may edit this document.');
         end if;
         if l_status not in ('DRAFT','RETURNED') then
@@ -83,7 +95,7 @@ create or replace package body pkg_df_document as
         p_type_id               in number,
         p_subject               in varchar2,
         p_body_clob             in clob,
-        p_creator_emp_id        in varchar2,
+        p_creator_emp_id        in number,
         p_department_id         in number default null,
         p_unit_id               in number default null,
         p_company_id            in number default null,
@@ -112,19 +124,19 @@ create or replace package body pkg_df_document as
         l_comp_code df_document.company_code%type    := trim(p_company_code);
         l_loc_code  df_document.location_code%type   := trim(p_location_code);
     begin
-        if trim(p_subject) is null or trim(p_creator_emp_id) is null then
+        if trim(p_subject) is null or p_creator_emp_id is null then
             raise_application_error(-20013, 'Subject and creator employee are required.');
         end if;
         begin
             select e.dept_id, e.branch_id, e.com_id, e.loc_id
               into l_emp_department_id, l_emp_unit_id, l_emp_company_id, l_emp_location_id
               from employees e
-             where upper(e.emp_id) = upper(trim(p_creator_emp_id))
+             where e.id = p_creator_emp_id
                and nvl(e.status, 0) = 1;
         exception when no_data_found then
             raise_application_error(-20009, 'Creator employee is missing or inactive: ' || p_creator_emp_id);
         when too_many_rows then
-            raise_application_error(-20008, 'Duplicate active EMPLOYEES.EMP_ID: ' || p_creator_emp_id);
+            raise_application_error(-20008, 'Duplicate active EMPLOYEES.ID: ' || p_creator_emp_id);
         end;
         select count(*) into l_active from df_document_type
          where type_id = p_type_id and active_yn = 'Y';
@@ -182,7 +194,7 @@ create or replace package body pkg_df_document as
             document_date, priority_code,
             confidentiality_level, total_amount, currency_code)
         values (
-            p_type_id, trim(p_subject), p_body_clob, upper(trim(p_creator_emp_id)),
+            p_type_id, trim(p_subject), p_body_clob, p_creator_emp_id,
             l_dept_id, l_dept_code,
             l_unit_id, l_unit_code,
             l_comp_id, l_comp_code,
@@ -197,7 +209,7 @@ create or replace package body pkg_df_document as
 
     procedure update_draft(
         p_document_id   in number,
-        p_emp_id        in varchar2,
+        p_emp_id        in number,
         p_subject       in varchar2,
         p_body_clob     in clob,
         p_total_amount  in number,
@@ -221,7 +233,7 @@ create or replace package body pkg_df_document as
 
     procedure save_purchase(
         p_document_id     in number,
-        p_emp_id          in varchar2,
+        p_emp_id          in number,
         p_primary_item_id in number,
         p_purchase_type   in varchar2,
         p_total_amount    in number,
@@ -264,7 +276,7 @@ create or replace package body pkg_df_document as
 
     procedure add_purchase_item(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_item_id     in number,
         p_description in varchar2,
         p_qty         in number,
@@ -274,6 +286,149 @@ create or replace package body pkg_df_document as
         insert into df_purchase_item(document_id, item_id, description, qty, unit_price)
         values (p_document_id, p_item_id, p_description, p_qty, p_unit_price);
     end add_purchase_item;
+
+    procedure assert_draft_no_transaction(p_document_id in number) is
+        l_doc    df_document%rowtype;
+        l_cnt    number;
+    begin
+        begin
+            select *
+              into l_doc
+              from df_document
+             where document_id = p_document_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20012, 'Document not found: ' || p_document_id);
+        end;
+
+        if l_doc.current_status <> 'DRAFT'
+           or l_doc.document_no is not null
+           or l_doc.submitted_at is not null
+           or l_doc.approved_at is not null
+           or l_doc.closed_at is not null
+           or l_doc.current_route_id is not null then
+            raise_application_error(-20086,
+                'Cannot delete document #' || p_document_id ||
+                ' because workflow transaction(s) have already occurred (status: ' ||
+                l_doc.current_status || '). Use CANCELLED status instead.');
+        end if;
+
+        select (select count(*) from df_document_route where document_id = p_document_id) +
+               (select count(*) from df_task where document_id = p_document_id) +
+               (select count(*) from df_document_version where document_id = p_document_id) +
+               (select count(*) from df_distribution where document_id = p_document_id) +
+               (select count(*) from df_action_history
+                 where document_id = p_document_id
+                   and upper(action_type) not in ('CREATED', 'UPDATED'))
+          into l_cnt
+          from dual;
+
+        if l_cnt > 0 then
+            raise_application_error(-20086,
+                'Cannot delete document #' || p_document_id ||
+                ' because route, task, version, distribution, or workflow history transaction(s) already exist.');
+        end if;
+    end assert_draft_no_transaction;
+
+    procedure delete_purchase_item(
+        p_purchase_item_id in number,
+        p_emp_id           in number default null) is
+        l_doc_id number;
+        l_started boolean := false;
+    begin
+        savepoint sp_del_pur_item;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete purchase line items');
+        l_started := true;
+
+        begin
+            select document_id
+              into l_doc_id
+              from df_purchase_item
+             where purchase_item_id = p_purchase_item_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20087, 'Purchase item line not found: ' || p_purchase_item_id);
+        end;
+
+        assert_draft_no_transaction(l_doc_id);
+
+        delete from df_purchase_item
+         where purchase_item_id = p_purchase_item_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_del_pur_item;
+            raise;
+    end delete_purchase_item;
+
+    procedure delete_attachment(
+        p_attachment_id in number,
+        p_emp_id        in number default null) is
+        l_doc_id  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_del_attachment;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete document attachments');
+        l_started := true;
+
+        begin
+            select document_id
+              into l_doc_id
+              from df_document_attachment
+             where attachment_id = p_attachment_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20088, 'Document attachment not found: ' || p_attachment_id);
+        end;
+
+        assert_draft_no_transaction(l_doc_id);
+
+        delete from df_document_attachment
+         where attachment_id = p_attachment_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_del_attachment;
+            raise;
+    end delete_attachment;
+
+    procedure delete_document(
+        p_document_id in number,
+        p_emp_id      in number default null) is
+        l_started boolean := false;
+    begin
+        savepoint sp_del_document;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete draft documents');
+        l_started := true;
+
+        assert_draft_no_transaction(p_document_id);
+
+        delete from df_purchase_item where document_id = p_document_id;
+        delete from df_purchase where document_id = p_document_id;
+        delete from df_document_attachment where document_id = p_document_id;
+        delete from df_action_history where document_id = p_document_id;
+        delete from df_document where document_id = p_document_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_del_document;
+            raise;
+    end delete_document;
 
     procedure create_version(
         p_document_id  in number,
@@ -586,10 +741,10 @@ create or replace package body pkg_df_rule as
         p_step_type varchar2, p_action_required varchar2, p_actor_type varchar2,
         p_actor_id varchar2, p_can_review varchar2, p_can_return varchar2,
         p_can_reject varchar2) is
-        l_emp_id varchar2(30);
+        l_emp_id number;
         l_role_id number;
-        l_delegated_from varchar2(30);
-        l_creator varchar2(30);
+        l_delegated_from number;
+        l_creator number;
         l_exists number;
     begin
         l_emp_id := pkg_df_actor.resolve_actor(p_actor_type, p_actor_id,
@@ -597,11 +752,11 @@ create or replace package body pkg_df_rule as
         select creator_emp_id into l_creator from df_document where document_id = p_document_id;
 
         -- Preserve legacy behavior: creator cannot approve their own document.
-        if upper(l_emp_id) = upper(l_creator) then return; end if;
+        if l_emp_id = l_creator then return; end if;
         select count(*) into l_exists from df_document_route
          where document_id = p_document_id
            and route_version_no = p_route_version_no
-           and upper(assigned_emp_id) = upper(l_emp_id);
+           and assigned_emp_id = l_emp_id;
         if l_exists > 0 then return; end if;
 
         insert into df_document_route(
@@ -639,7 +794,8 @@ create or replace package body pkg_df_rule as
                    order by step_no) loop
             if step_applies(s.step_id, p_document_id) = 'Y' then
                 insert_route(p_document_id, l_version_no, s.step_no, 'WORKFLOW_STEP', s.step_id,
-                    s.step_name, s.step_type, s.action_required, s.actor_type, s.actor_id,
+                    s.step_name, s.step_type, s.action_required, s.actor_type,
+                    case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end,
                     s.can_review_yn, s.can_return_yn, s.can_reject_yn);
             end if;
         end loop;
@@ -650,7 +806,8 @@ create or replace package body pkg_df_rule as
                        where rule_id = l_rule_id and active_yn = 'Y'
                        order by step_no) loop
                 insert_route(p_document_id, l_version_no, s.step_no, 'APPROVAL_RULE', s.rule_step_id,
-                    s.step_name, 'APPROVAL', s.action_required, s.actor_type, s.actor_id,
+                    s.step_name, 'APPROVAL', s.action_required, s.actor_type,
+                    case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end,
                     s.can_review_yn, s.can_return_yn, s.can_reject_yn);
                 exit when s.approval_limit is null or l_amount <= s.approval_limit;
             end loop;

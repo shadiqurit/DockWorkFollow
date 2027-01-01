@@ -3,7 +3,7 @@ window.DFWorkflowPage = (function () {
   "use strict";
   var cfg, root, $ = {}, done = false;
   var st = {
-    today: "", p111Url: "", p106Url: "", p113Url: "", kpis: {}, wfs: [],
+    today: "", p111Url: "", p106Url: "", p113Url: "", isSuperAdmin: false, kpis: {}, wfs: [],
     lovs: { doc_types: [], companies: [], units: [], locations: [], departments: [] },
     f: { q: "", typeId: "", scope: "ALL", status: "ALL", view: "cards" },
     simWin: null, edId: null, edDocs: 0, saving: false
@@ -42,6 +42,7 @@ window.DFWorkflowPage = (function () {
 
   function hydrate(d) {
     if (!d) return;
+    if (d.is_super_admin !== undefined) st.isSuperAdmin = !!d.is_super_admin;
     if (d.kpis) st.kpis = d.kpis;
     if (Array.isArray(d.workflows)) st.wfs = d.workflows;
   }
@@ -107,6 +108,7 @@ window.DFWorkflowPage = (function () {
           '<button type="button" class="wf-btn wf-btn-sm" data-a="ed" data-id="' + E(w.workflow_id) + '">Edit</button>' +
           '<button type="button" class="wf-btn wf-btn-sm" data-a="ver" data-id="' + E(w.workflow_id) + '">New v' + (Number(w.version_no) + 1) + "</button>" +
           '<button type="button" class="wf-btn wf-btn-sm ' + (w.active_yn === "Y" ? "wf-btn-danger-soft" : "wf-btn-emerald-soft") + '" data-a="tog" data-id="' + E(w.workflow_id) + '" data-yn="' + tog + '">' + (w.active_yn === "Y" ? "Disable" : "Activate") + "</button>" +
+          (st.isSuperAdmin ? '<button type="button" class="wf-btn wf-btn-sm wf-btn-danger-soft" data-a="del" data-id="' + E(w.workflow_id) + '"' + (w.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: documents, routes, or approval rules exist"') + '>Delete</button>' : "") +
         "</div></div></div>";
     }).join("");
 
@@ -124,6 +126,7 @@ window.DFWorkflowPage = (function () {
             '<button type="button" class="wf-btn wf-btn-xs" data-a="ed" data-id="' + E(w.workflow_id) + '">Edit</button>' +
             '<button type="button" class="wf-btn wf-btn-xs" data-a="ver" data-id="' + E(w.workflow_id) + '">+Ver</button>' +
             '<button type="button" class="wf-btn wf-btn-xs ' + (w.active_yn === "Y" ? "wf-btn-danger-soft" : "wf-btn-emerald-soft") + '" data-a="tog" data-id="' + E(w.workflow_id) + '" data-yn="' + tog + '">' + (w.active_yn === "Y" ? "Off" : "On") + "</button>" +
+            (st.isSuperAdmin ? '<button type="button" class="wf-btn wf-btn-xs wf-btn-danger-soft" data-a="del" data-id="' + E(w.workflow_id) + '"' + (w.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: documents, routes, or approval rules exist"') + '>Del</button>' : "") +
           "</div></td></tr>";
       }).join("") + "</tbody></table>";
   }
@@ -312,6 +315,15 @@ window.DFWorkflowPage = (function () {
           b.disabled = true; alertBox($["wf-page-alert"], "", "");
           ajax(cfg.callbacks.newVersion, { x01: id, x02: "Y" },
             function (r) { hydrate(r); renderAll(); alertBox($["wf-page-alert"], "ok", r.message); },
+            function (err) { b.disabled = false; alertBox($["wf-page-alert"], "err", err); });
+        });
+      } else if (a === "del") {
+        var wfObj = byId(st.wfs, "workflow_id", id);
+        apex.message.confirm('Permanently delete workflow "' + (wfObj ? (wfObj.workflow_name + " v" + wfObj.version_no) : id) + '"? Allowed only when no documents, routes, or approval policies exist.', function (ok) {
+          if (!ok) return;
+          b.disabled = true; alertBox($["wf-page-alert"], "", "");
+          ajax(cfg.callbacks.deleteWorkflow || "DELETE_WORKFLOW", { x01: id },
+            function (r) { hydrate(r); renderAll(); alertBox($["wf-page-alert"], "ok", r.message || "Workflow deleted."); },
             function (err) { b.disabled = false; alertBox($["wf-page-alert"], "err", err); });
         });
       }

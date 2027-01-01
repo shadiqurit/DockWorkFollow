@@ -7,6 +7,7 @@
    AJAX Callbacks used on Page 106:
      - TOGGLE_RULE_ACTIVE
      - CLONE_RULE
+     - DELETE_RULE (Super Admin only)
    ============================================================================ */
 
 window.DFApprovalPolicyList = (function () {
@@ -173,14 +174,45 @@ window.DFApprovalPolicyList = (function () {
                   showAlert("err", (res && (res.error_msg || res.error)) || "Unable to clone policy.");
                 }
               },
-              error: function (jqXHR, textStatus, errorThrown) {
-                cloneBtn.disabled = false;
-                showAlert("err", "Clone failed: " + extractAjaxError(jqXHR, textStatus, errorThrown));
-              }
+            error: function (jqXHR, textStatus, errorThrown) {
+              cloneBtn.disabled = false;
+              showAlert("err", "Clone failed: " + extractAjaxError(jqXHR, textStatus, errorThrown));
             }
-          );
-        });
-      }
+          }
+        );
+      });
+      return;
+    }
+
+    var delBtn = ev.target.closest(".ap-js-delete");
+    if (delBtn) {
+      var did   = delBtn.getAttribute("data-id");
+      var dname = delBtn.getAttribute("data-name");
+
+      apex.message.confirm('Permanently delete approval policy "' + dname + '"? Allowed only when no document route transactions reference it.', function (confirmed) {
+        if (!confirmed) return;
+        delBtn.disabled = true;
+        apex.server.process(
+          "DELETE_RULE",
+          { x01: did },
+          {
+            dataType: "json",
+            success: function (res) {
+              if (res && res.ok) {
+                window.location.reload();
+              } else {
+                delBtn.disabled = false;
+                showAlert("err", (res && (res.error_msg || res.error)) || "Unable to delete policy.");
+              }
+            },
+            error: function (jqXHR, textStatus, errorThrown) {
+              delBtn.disabled = false;
+              showAlert("err", "Delete failed: " + extractAjaxError(jqXHR, textStatus, errorThrown));
+            }
+          }
+        );
+      });
+    }
     });
   }
 

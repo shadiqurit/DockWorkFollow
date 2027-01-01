@@ -1,6 +1,7 @@
 -- =============================================================================
 -- Page 109 - AJAX Callbacks (Processing -> Ajax Callback)
--- Apply Authorization Scheme: WORKFLOW_ADMIN on all five processes.
+-- Apply Authorization Scheme: WORKFLOW_ADMIN on all six processes.
+-- Note: DELETE_WORKFLOW enforces Super Admin ONLY (EMPLOYEES.USER_GRP = 1).
 -- Note:
 --   - Uses 'error_msg' (not 'error') so APEX apex.server.process does not
 --     intercept business validation errors as generic textStatus = "APEX".
@@ -143,6 +144,29 @@ begin
     apex_json.write('ok', true);
     apex_json.write('workflow_id', l_new_id);
     apex_json.write('message', 'New draft workflow version created with copied steps.');
+    pkg_df_workflow_api.write_workflow_list_json;
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 6. Ajax Callback Name: DELETE_WORKFLOW (Super Admin Only, No Transactions)
+-- -----------------------------------------------------------------------------
+declare
+    l_wf_id number := to_number(apex_application.g_x01);
+begin
+    pkg_df_workflow_api.delete_workflow(p_workflow_id => l_wf_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('workflow_id', l_wf_id);
+    apex_json.write('message', 'Workflow deleted permanently.');
     pkg_df_workflow_api.write_workflow_list_json;
     apex_json.close_object;
 exception

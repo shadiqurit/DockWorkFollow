@@ -24,6 +24,7 @@ Authorization schemes:
 - `HAS_WORKFLOW_TASK`: `return pkg_df_security.has_pending_workflow_task(:P121_DOCUMENT_ID, :G_EMP_ID) = 'Y';`
 - `HAS_REVIEW_TASK`: `return pkg_df_security.has_pending_review(:P131_DOCUMENT_ID, :G_EMP_ID) = 'Y';`
 - `WORKFLOW_ADMIN`: use the organization’s existing admin-role check; do not infer admin rights from page access alone.
+- `SUPER_ADMIN`: `return pkg_df_security.is_super_admin = 'Y';` (active `EMPLOYEES.USER_GRP = 1` / `USER_GROUP` `'Super Admin'`). Required for deleting any `DF_*` record (enforced in DB triggers, APIs, and UI; allowed only when no transaction has happened).
 
 Create employee LOVs from the normalized adapter view. Return employee codes because all workflow actor columns store `EMPLOYEES.EMP_ID`:
 

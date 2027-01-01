@@ -28,7 +28,7 @@ var DFRoutePreviewPage = (function () {
 
     var state = {
       mode: "SCENARIO",
-      creatorCode: (DATA.default_creator && DATA.default_creator.code) || "",
+      creatorId: (DATA.default_creator && DATA.default_creator.id) || "",
       lastResult: null
     };
 
@@ -136,7 +136,7 @@ var DFRoutePreviewPage = (function () {
       h += "<div class=\"rp-stat-box\">" +
         "<div class=\"rp-stat-label\">Preview Document No.</div>" +
         "<div class=\"rp-stat-val\">" + esc(res.preview_doc_no || "-") + "</div>" +
-        "<div class=\"rp-stat-sub\">Applicant: " + esc(res.creator_emp_id || "-") +
+        "<div class=\"rp-stat-sub\">Applicant: " + esc(res.creator_emp_code || res.creator_emp_id || "-") +
         (res.is_purchase_yn === "Y" ? " &middot; Approx. " + Number(res.total_amount || 0).toLocaleString() + " BDT" : "") + "</div>" +
         "</div>";
       h += "</div>";
@@ -178,9 +178,9 @@ var DFRoutePreviewPage = (function () {
             "</div>" +
             "<div class=\"rp-node-actor\">" +
             (s.resolved_emp_id
-              ? "<strong>" + esc(s.resolved_emp_name || s.resolved_emp_id) + "</strong> <span style=\"color:#64748b;\">(" + esc(s.resolved_emp_id) + ")</span>" +
+              ? "<strong>" + esc(s.resolved_emp_name || s.resolved_emp_code || s.resolved_emp_id) + "</strong> <span style=\"color:#64748b;\">(" + esc(s.resolved_emp_code || s.resolved_emp_id) + ")</span>" +
                 (s.resolved_role ? " &middot; <span class=\"rp-badge rp-badge-slate\">" + esc(s.resolved_role) + "</span>" : "") +
-                (s.delegated_from ? " <span class=\"rp-badge rp-badge-amber\">Delegated from " + esc(s.delegated_name || s.delegated_from) + "</span>" : "")
+                (s.delegated_from ? " <span class=\"rp-badge rp-badge-amber\">Delegated from " + esc(s.delegated_name || s.delegated_from_code || s.delegated_from) + "</span>" : "")
               : "<span style=\"color:#64748b;\">Configured Actor: " + esc(s.actor_label) + "</span>") +
             "</div>" +
             "<div class=\"rp-node-meta\">" +
@@ -216,7 +216,7 @@ var DFRoutePreviewPage = (function () {
         payloadObj = {
           mode: "SCENARIO",
           type_id: el.typeId.value || null,
-          creator_emp_id: state.creatorCode || el.creatorSearch.value.trim(),
+          creator_emp_id: state.creatorId || el.creatorSearch.value.trim(),
           company_id: el.companyId.value || null,
           company_code: selCompOpt ? (selCompOpt.getAttribute("data-code") || null) : null,
           location_id: el.locationId.value || null,
@@ -261,7 +261,7 @@ var DFRoutePreviewPage = (function () {
             }
             var h = "";
             res.items.forEach(function (it) {
-              h += "<div class=\"rp-emp-opt\" data-code=\"" + esc(it.code) + "\" data-label=\"" + esc(it.label) + "\"" +
+              h += "<div class=\"rp-emp-opt\" data-id=\"" + esc(it.id) + "\" data-code=\"" + esc(it.code) + "\" data-label=\"" + esc(it.label) + "\"" +
                 " data-com=\"" + esc(it.company_id || "") + "\" data-loc=\"" + esc(it.location_id || "") + "\"" +
                 " data-unit=\"" + esc(it.unit_id || "") + "\" data-dept=\"" + esc(it.department_id || "") + "\">" +
                 "<strong>" + esc(it.name) + "</strong> <span style=\"color:#64748b;\">(" + esc(it.code) + ")</span>" +
@@ -311,7 +311,7 @@ var DFRoutePreviewPage = (function () {
     });
 
     el.creatorSearch.addEventListener("input", function () {
-      state.creatorCode = "";
+      state.creatorId = "";
       searchCreator(el.creatorSearch.value);
     });
     el.creatorSearch.addEventListener("focus", function () {
@@ -319,8 +319,8 @@ var DFRoutePreviewPage = (function () {
     });
     el.creatorDd.addEventListener("click", function (ev) {
       var opt = ev.target.closest(".rp-emp-opt");
-      if (!opt || !opt.getAttribute("data-code")) return;
-      state.creatorCode = opt.getAttribute("data-code");
+      if (!opt || (!opt.getAttribute("data-id") && !opt.getAttribute("data-code"))) return;
+      state.creatorId = opt.getAttribute("data-id") || opt.getAttribute("data-code");
       el.creatorSearch.value = opt.getAttribute("data-label");
       if (opt.getAttribute("data-com"))  el.companyId.value  = opt.getAttribute("data-com");
       if (opt.getAttribute("data-loc"))  el.locationId.value = opt.getAttribute("data-loc");

@@ -1,6 +1,7 @@
 -- =============================================================================
 -- Page 106 - AJAX Callbacks (Processing -> Ajax Callback)
--- Apply Authorization Scheme: WORKFLOW_ADMIN on both processes.
+-- Apply Authorization Scheme: WORKFLOW_ADMIN on all three processes.
+-- Note: DELETE_RULE enforces Super Admin ONLY (EMPLOYEES.USER_GRP = 1).
 -- Note: Uses 'error_msg' (not 'error') so APEX apex.server.process does not
 --       intercept business validation errors as generic textStatus = "APEX".
 -- =============================================================================
@@ -55,6 +56,28 @@ begin
     apex_json.write('ok', true);
     apex_json.write('rule_id', l_new_id);
     apex_json.write('edit_url', l_edit_url);
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 3. Ajax Callback Name: DELETE_RULE (Super Admin Only, No Route Transactions)
+-- -----------------------------------------------------------------------------
+declare
+    l_rule_id number := to_number(apex_application.g_x01);
+begin
+    pkg_df_approval_rule_api.delete_rule(p_rule_id => l_rule_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('rule_id', l_rule_id);
+    apex_json.write('message', 'Approval policy deleted permanently.');
     apex_json.close_object;
 exception
     when others then

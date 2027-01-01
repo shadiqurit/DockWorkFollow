@@ -29,13 +29,14 @@ window.DFApprovalPolicyEditor = (function () {
       name: g("f-rule-name"), type: g("f-type-id"), wf: g("f-workflow-id"), min: g("f-min-amount"), max: g("f-max-amount"),
       prio: g("f-priority-no"), from: g("f-effective-from"), to: g("f-effective-to"), co: g("f-company-id"),
       loc: g("f-location-id"), unit: g("f-unit-id"), cat: g("f-category-id"), item: g("f-item-id"),
-      act: g("f-active-yn"), actL: g("f-active-label"), test: g("f-test-amount"), save: g("ap-btn-save")
+      act: g("f-active-yn"), actL: g("f-active-label"), test: g("f-test-amount"), save: g("ap-btn-save"), del: g("ap-btn-delete")
     };
 
     var st = {
+      isSuperAdmin: !!DATA.is_super_admin,
       ruleId: (DATA.rule && DATA.rule.rule_id) || null,
       steps: (DATA.steps || []).map(function (s) {
-        return { rule_step_id: s.rule_step_id || null, step_no: s.step_no, step_name: s.step_name || "", actor_type: s.actor_type || "ROLE", actor_id: s.actor_id || "", actor_label: s.actor_label || "", action_required: s.action_required || "APPROVE", approval_limit: s.approval_limit == null ? "" : String(s.approval_limit), can_review_yn: s.can_review_yn || "Y", can_return_yn: s.can_return_yn || "Y", can_reject_yn: s.can_reject_yn || "Y", active_yn: s.active_yn || "Y" };
+        return { rule_step_id: s.rule_step_id || null, step_no: s.step_no, step_name: s.step_name || "", actor_type: s.actor_type || "ROLE", actor_id: s.actor_id || "", actor_label: s.actor_label || "", action_required: s.action_required || "APPROVE", approval_limit: s.approval_limit == null ? "" : String(s.approval_limit), can_review_yn: s.can_review_yn || "Y", can_return_yn: s.can_return_yn || "Y", can_reject_yn: s.can_reject_yn || "Y", active_yn: s.active_yn || "Y", tx_usage_count: s.tx_usage_count || 0, can_delete_yn: s.can_delete_yn || "Y" };
       })
     };
 
@@ -102,6 +103,11 @@ window.DFApprovalPolicyEditor = (function () {
           : (s.actor_type === "EMPLOYEE"
             ? '<div class="ap-emp-picker"><input type="text" class="ap-input ap-input-sm ap-s-emp-search" placeholder="Search employee..." value="' + E(s.actor_label || s.actor_id) + '" autocomplete="off"><div class="ap-emp-results"></div></div>'
             : '<div class="ap-auto-actor"><span class="fa fa-magic"></span> Auto-resolved</div>');
+        var isSaved = s.rule_step_id != null;
+        var canDelRow = !isSaved || (st.isSuperAdmin && s.can_delete_yn !== "N");
+        var delBtn = (!isSaved || st.isSuperAdmin)
+          ? '<button type="button" class="ap-btn ap-btn-icon ap-btn-danger-soft ap-s-del"' + (canDelRow ? "" : ' disabled title="Cannot delete: used in ' + E(s.tx_usage_count || 1) + ' route transaction(s)"') + '><span class="fa fa-trash-o"></span></button>'
+          : "";
         return '<div class="ap-step-row' + (s.active_yn === "N" ? " inactive" : "") + '" data-idx="' + i + '"><div class="ap-step-top">' +
           '<div class="ap-field"><label class="ap-label">Step #</label><input type="number" class="ap-input ap-input-sm ap-s-no" min="1" value="' + E(s.step_no) + '"></div>' +
           '<div class="ap-field"><label class="ap-label">Authority Step Name</label><input type="text" class="ap-input ap-input-sm ap-s-name" maxlength="150" value="' + E(s.step_name) + '"></div>' +
@@ -109,7 +115,7 @@ window.DFApprovalPolicyEditor = (function () {
           '<div class="ap-field"><label class="ap-label">Actor</label>' + aHtml + "</div>" +
           '<div class="ap-field"><label class="ap-label">Action</label><select class="ap-select ap-select-sm ap-s-act">' + ACTS.map(function (a) { return '<option value="' + a + '"' + (s.action_required === a ? " selected" : "") + ">" + a + "</option>"; }).join("") + "</select></div>" +
           '<div class="ap-field"><label class="ap-label">Ceiling (BDT)</label><input type="number" class="ap-input ap-input-sm ap-s-limit" min="0" step="any" placeholder="Unlimited" value="' + E(unlim ? "" : s.approval_limit) + '"' + (unlim ? " disabled" : "") + "></div>" +
-          '<div style="display:flex;gap:4px;"><button type="button" class="ap-btn ap-btn-icon ap-s-up"' + (i === 0 ? " disabled" : "") + '><span class="fa fa-arrow-up"></span></button><button type="button" class="ap-btn ap-btn-icon ap-s-dn"' + (i === st.steps.length - 1 ? " disabled" : "") + '><span class="fa fa-arrow-down"></span></button><button type="button" class="ap-btn ap-btn-icon ap-btn-danger-soft ap-s-del"><span class="fa fa-trash-o"></span></button></div>' +
+          '<div style="display:flex;gap:4px;"><button type="button" class="ap-btn ap-btn-icon ap-s-up"' + (i === 0 ? " disabled" : "") + '><span class="fa fa-arrow-up"></span></button><button type="button" class="ap-btn ap-btn-icon ap-s-dn"' + (i === st.steps.length - 1 ? " disabled" : "") + '><span class="fa fa-arrow-down"></span></button>' + delBtn + '</div>' +
         '</div><div class="ap-step-bottom"><div class="ap-step-flags">' +
           '<label class="ap-flag-chk"><input type="checkbox" class="ap-s-unlim"' + (unlim ? " checked" : "") + "> Unlimited Final</label>" +
           '<label class="ap-flag-chk"><input type="checkbox" class="ap-s-rev"' + (s.can_review_yn === "Y" ? " checked" : "") + "> Review</label>" +
@@ -180,7 +186,7 @@ window.DFApprovalPolicyEditor = (function () {
       var box = inp.parentNode.querySelector(".ap-emp-results"); if (!box) return;
       var draw = function (list) {
         box.innerHTML = !list.length ? '<div style="padding:8px;font-size:12px;color:#64748b;">No active employees</div>' : list.map(function (e) {
-          return '<div class="ap-emp-opt" data-code="' + E(e.code) + '" data-label="' + E(e.name + " (" + e.code + ")") + '"><span>' + E(e.name) + "</span><strong>" + E(e.code) + "</strong></div>";
+          return '<div class="ap-emp-opt" data-id="' + E(e.id) + '" data-code="' + E(e.code) + '" data-label="' + E(e.name + " (" + e.code + ")") + '"><span>' + E(e.name) + "</span><strong>" + E(e.code) + "</strong></div>";
         }).join("");
         box.classList.add("open");
       };
@@ -267,7 +273,7 @@ window.DFApprovalPolicyEditor = (function () {
     });
     el.list.addEventListener("click", function (ev) {
       var opt = ev.target.closest(".ap-emp-opt");
-      if (opt) { var sE = st.steps[Number(opt.closest(".ap-step-row").getAttribute("data-idx"))]; sE.actor_id = opt.getAttribute("data-code"); sE.actor_label = opt.getAttribute("data-label"); renderSteps(); return; }
+      if (opt) { var sE = st.steps[Number(opt.closest(".ap-step-row").getAttribute("data-idx"))]; sE.actor_id = opt.getAttribute("data-id") || opt.getAttribute("data-code"); sE.actor_label = opt.getAttribute("data-label"); renderSteps(); return; }
       var row = ev.target.closest(".ap-step-row"); if (!row) return;
       var i = Number(row.getAttribute("data-idx"));
       if (ev.target.closest(".ap-s-up") && i > 0) { var t = st.steps[i].step_no; st.steps[i].step_no = st.steps[i - 1].step_no; st.steps[i - 1].step_no = t; var sw = st.steps[i]; st.steps[i] = st.steps[i - 1]; st.steps[i - 1] = sw; renderSteps(); }
@@ -275,6 +281,24 @@ window.DFApprovalPolicyEditor = (function () {
       else if (ev.target.closest(".ap-s-del")) { st.steps.splice(i, 1); renderSteps(); }
     });
     document.addEventListener("click", function (ev) { if (!ev.target.closest(".ap-emp-picker")) [].forEach.call(root.querySelectorAll(".ap-emp-results.open"), function (b) { b.classList.remove("open"); }); });
+
+    if (el.del) {
+      el.del.onclick = function () {
+        if (!st.ruleId) return;
+        apex.message.confirm('Permanently delete this approval policy? Allowed only when no document route transactions reference it.', function (ok) {
+          if (!ok) return;
+          el.del.disabled = true;
+          apex.server.process("DELETE_RULE", { x01: String(st.ruleId) }, {
+            dataType: "json",
+            success: function (r) {
+              if (r && r.ok) { window.location.href = r.list_url || DATA.list_url || "#"; }
+              else { el.del.disabled = false; msg("err", (r && (r.error_msg || r.error)) || "Delete failed."); }
+            },
+            error: function (x, ts, e) { el.del.disabled = false; msg("err", "Delete failed: " + ajaxErr(x, ts, e)); }
+          });
+        });
+      };
+    }
 
     el.save.onclick = function () {
       msg("", "");
@@ -287,7 +311,7 @@ window.DFApprovalPolicyEditor = (function () {
         min_amount: N(el.min.value), max_amount: N(el.max.value), priority_no: N(el.prio.value),
         effective_from: el.from.value, effective_to: el.to.value || null, active_yn: el.act.checked ? "Y" : "N",
         steps: st.steps.map(function (s) {
-          return { rule_step_id: N(s.rule_step_id), step_no: N(s.step_no), step_name: (s.step_name || "").trim(), actor_type: s.actor_type, actor_id: (s.actor_type === "ROLE" || s.actor_type === "EMPLOYEE") ? (s.actor_id || null) : null, action_required: s.action_required, approval_limit: N(s.approval_limit), can_review_yn: s.can_review_yn, can_return_yn: s.can_return_yn, can_reject_yn: s.can_reject_yn, active_yn: s.active_yn };
+          return { rule_step_id: N(s.rule_step_id), step_no: N(s.step_no), step_name: (s.step_name || "").trim(), actor_type: s.actor_type, actor_id: (s.actor_type === "ROLE" || s.actor_type === "EMPLOYEE") ? (s.actor_id || null) : null, actor_emp_id: s.actor_type === "EMPLOYEE" ? N(s.actor_id) : null, action_required: s.action_required, approval_limit: N(s.approval_limit), can_review_yn: s.can_review_yn, can_return_yn: s.can_return_yn, can_reject_yn: s.can_reject_yn, active_yn: s.active_yn };
         })
       };
       var chunks = apex.server.chunk(JSON.stringify(p));

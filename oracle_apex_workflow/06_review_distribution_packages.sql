@@ -1,14 +1,14 @@
 create or replace package pkg_df_review authid definer as
     procedure request_review(
         p_document_id in number,
-        p_emp_id      in varchar2,
-        p_reviewer_emp_id in varchar2,
+        p_emp_id      in number,
+        p_reviewer_emp_id in number,
         p_instruction in varchar2,
         p_due_at      in timestamp with local time zone default null);
 
     procedure complete_review(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2);
 end pkg_df_review;
 /
@@ -16,8 +16,8 @@ end pkg_df_review;
 create or replace package body pkg_df_review as
     procedure request_review(
         p_document_id in number,
-        p_emp_id      in varchar2,
-        p_reviewer_emp_id in varchar2,
+        p_emp_id      in number,
+        p_reviewer_emp_id in number,
         p_instruction in varchar2,
         p_due_at      in timestamp with local time zone default null) is
         l_parent_task_id number;
@@ -27,13 +27,13 @@ create or replace package body pkg_df_review as
         l_old_status varchar2(20);
         l_review_task_id number;
     begin
-        if trim(p_reviewer_emp_id) is null or trim(p_instruction) is null then
+        if p_reviewer_emp_id is null or trim(p_instruction) is null then
             raise_application_error(-20060, 'Reviewer and review instruction are required.');
         end if;
         if pkg_df_actor.is_active_employee(p_reviewer_emp_id) <> 'Y' then
             raise_application_error(-20066, 'Reviewer employee is missing or inactive.');
         end if;
-        if upper(trim(p_reviewer_emp_id)) = upper(trim(p_emp_id)) then
+        if p_reviewer_emp_id = p_emp_id then
             raise_application_error(-20061, 'A task owner cannot send a review to themselves.');
         end if;
 
@@ -46,7 +46,7 @@ create or replace package body pkg_df_review as
          where t.document_id = p_document_id
            and t.task_type = 'WORKFLOW'
            and t.status = 'PENDING'
-           and upper(t.assigned_to_emp_id) = upper(trim(p_emp_id))
+           and t.assigned_to_emp_id = p_emp_id
          for update of t.status;
         if l_can_review <> 'Y' or l_allow_review <> 'Y' then
             raise_application_error(-20062, 'Review is not allowed for this document or route step.');
@@ -57,12 +57,12 @@ create or replace package body pkg_df_review as
             document_id, route_id, task_type, assigned_to_emp_id,
             assigned_by_emp_id, due_at, parent_task_id, return_to_task_id, instruction)
         values (
-            p_document_id, l_route_id, 'REVIEW', upper(trim(p_reviewer_emp_id)),
-            upper(trim(p_emp_id)), p_due_at, l_parent_task_id, l_parent_task_id, p_instruction)
+            p_document_id, l_route_id, 'REVIEW', p_reviewer_emp_id,
+            p_emp_id, p_due_at, l_parent_task_id, l_parent_task_id, p_instruction)
         returning task_id into l_review_task_id;
 
         update df_document set current_status = 'UNDER_REVIEW',
-               current_assignee_emp_id = upper(trim(p_reviewer_emp_id))
+               current_assignee_emp_id = p_reviewer_emp_id
          where document_id = p_document_id;
         pkg_df_history.log_action(p_document_id, 'REVIEW_REQUESTED', p_emp_id,
             p_reviewer_emp_id, l_route_id, l_review_task_id,
@@ -73,12 +73,12 @@ create or replace package body pkg_df_review as
 
     procedure complete_review(
         p_document_id in number,
-        p_emp_id      in varchar2,
+        p_emp_id      in number,
         p_comments    in varchar2) is
         l_review_task_id number;
         l_parent_task_id number;
         l_route_id number;
-        l_parent_emp varchar2(30);
+        l_parent_emp number;
     begin
         if trim(p_comments) is null then
             raise_application_error(-20064, 'Review comments are required.');
@@ -88,7 +88,7 @@ create or replace package body pkg_df_review as
           from df_task
          where document_id = p_document_id and task_type = 'REVIEW'
            and status = 'PENDING'
-           and upper(assigned_to_emp_id) = upper(trim(p_emp_id))
+           and assigned_to_emp_id = p_emp_id
          for update;
 
         select assigned_to_emp_id into l_parent_emp
@@ -117,29 +117,29 @@ end pkg_df_review;
 create or replace package pkg_df_distribution authid definer as
     procedure send_document(
         p_document_id      in number,
-        p_sent_by_emp_id   in varchar2,
+        p_sent_by_emp_id   in number,
         p_recipient_type   in varchar2,
-        p_recipient_emp_id in varchar2 default null,
+        p_recipient_emp_id in number default null,
         p_recipient_dept_id in number default null,
         p_recipient_dept_code in varchar2 default null,
         p_message          in varchar2 default null);
 
     procedure mark_viewed(
         p_distribution_id in number,
-        p_emp_id          in varchar2);
+        p_emp_id          in number);
 
     procedure acknowledge_document(
         p_distribution_id in number,
-        p_emp_id          in varchar2);
+        p_emp_id          in number);
 end pkg_df_distribution;
 /
 
 create or replace package body pkg_df_distribution as
     procedure send_document(
         p_document_id      in number,
-        p_sent_by_emp_id   in varchar2,
+        p_sent_by_emp_id   in number,
         p_recipient_type   in varchar2,
-        p_recipient_emp_id in varchar2 default null,
+        p_recipient_emp_id in number default null,
         p_recipient_dept_id in number default null,
         p_recipient_dept_code in varchar2 default null,
         p_message          in varchar2 default null) is
@@ -157,12 +157,19 @@ create or replace package body pkg_df_distribution as
         if l_status not in ('APPROVED','CLOSED') or l_allowed <> 'Y' then
             raise_application_error(-20070, 'Only approved documents enabled for distribution may be sent.');
         end if;
-        if l_type = 'EMPLOYEE' and trim(p_recipient_emp_id) is not null
+        if l_type = 'EMPLOYEE' and p_recipient_emp_id is not null
            and p_recipient_dept_id is null and p_recipient_dept_code is null then
             if pkg_df_actor.is_active_employee(p_recipient_emp_id) <> 'Y' then
                 raise_application_error(-20075, 'Recipient employee is missing or inactive.');
             end if;
-            l_to := upper(trim(p_recipient_emp_id));
+            begin
+                select coalesce(upper(e.emp_id), to_char(e.id))
+                  into l_to
+                  from employees e
+                 where e.id = p_recipient_emp_id;
+            exception when no_data_found then
+                l_to := to_char(p_recipient_emp_id);
+            end;
         elsif l_type = 'DEPARTMENT' and p_recipient_dept_id is not null
            and p_recipient_emp_id is null then
             select count(*) into l_count from employees e
@@ -180,9 +187,9 @@ create or replace package body pkg_df_distribution as
             document_id, recipient_type, recipient_emp_id,
             recipient_dept_id, recipient_dept_code,
             sent_by_emp_id, message)
-        values (p_document_id, l_type, upper(trim(p_recipient_emp_id)),
+        values (p_document_id, l_type, p_recipient_emp_id,
             p_recipient_dept_id, p_recipient_dept_code,
-            upper(trim(p_sent_by_emp_id)), p_message)
+            p_sent_by_emp_id, p_message)
         returning distribution_id into l_distribution_id;
         pkg_df_history.log_action(p_document_id, 'DISTRIBUTED', p_sent_by_emp_id,
             case when l_type = 'EMPLOYEE' then p_recipient_emp_id end,
@@ -194,7 +201,7 @@ create or replace package body pkg_df_distribution as
 
     procedure mark_viewed(
         p_distribution_id in number,
-        p_emp_id          in varchar2) is
+        p_emp_id          in number) is
         l_document_id number;
     begin
         update df_distribution
@@ -202,7 +209,7 @@ create or replace package body pkg_df_distribution as
                viewed_at = nvl(viewed_at, systimestamp)
          where distribution_id = p_distribution_id
            and recipient_type = 'EMPLOYEE'
-           and upper(recipient_emp_id) = upper(trim(p_emp_id))
+           and recipient_emp_id = p_emp_id
         returning document_id into l_document_id;
         pkg_df_history.log_action(l_document_id, 'VIEWED', p_emp_id,
             p_from_status => 'UNREAD', p_to_status => 'READ');
@@ -212,7 +219,7 @@ create or replace package body pkg_df_distribution as
 
     procedure acknowledge_document(
         p_distribution_id in number,
-        p_emp_id          in varchar2) is
+        p_emp_id          in number) is
         l_document_id number;
         l_old_status varchar2(20);
     begin
@@ -220,7 +227,7 @@ create or replace package body pkg_df_distribution as
           from df_distribution
          where distribution_id = p_distribution_id
            and recipient_type = 'EMPLOYEE'
-           and upper(recipient_emp_id) = upper(trim(p_emp_id))
+           and recipient_emp_id = p_emp_id
          for update;
         update df_distribution set delivery_status = 'ACKNOWLEDGED',
                viewed_at = nvl(viewed_at, systimestamp), acknowledged_at = systimestamp

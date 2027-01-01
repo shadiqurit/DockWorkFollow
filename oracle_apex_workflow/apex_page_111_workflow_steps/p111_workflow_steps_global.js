@@ -14,8 +14,8 @@ var DFWorkflowStepsPage = (function () {
     var root = document.getElementById("df-wfs-root");
     if (!root) return;
     var DATA = JSON.parse((document.getElementById("df-wfs-init-data") || {}).textContent || "{}");
-    var cbs = (cfg && cfg.callbacks) || { get: "GET_WORKFLOW_STEPS", save: "SAVE_WORKFLOW_STEPS", searchEmp: "SEARCH_EMPLOYEES" };
-    var st = { wf: DATA.workflow || null, steps: [], rules: DATA.linked_rules || [], resv: DATA.reserved_rule_steps || [] };
+    var cbs = Object.assign({ get: "GET_WORKFLOW_STEPS", save: "SAVE_WORKFLOW_STEPS", deleteStep: "DELETE_WORKFLOW_STEP", searchEmp: "SEARCH_EMPLOYEES" }, (cfg && cfg.callbacks) || {});
+    var st = { isSuperAdmin: !!DATA.is_super_admin, wf: DATA.workflow || null, steps: [], rules: DATA.linked_rules || [], resv: DATA.reserved_rule_steps || [] };
     var g = function (id) { return document.getElementById(id); };
     var el = { alert: g("wfs-page-alert"), sel: g("wfs-workflow-select"), meta: g("wfs-wf-meta"), list: g("wfs-step-list"), badge: g("wfs-step-count-badge"), health: g("wfs-health-box"), rules: g("wfs-linked-rules"), save: g("wfs-btn-save") };
 
@@ -34,9 +34,10 @@ var DFWorkflowStepsPage = (function () {
         return {
           step_id: s.step_id || null, step_no: s.step_no != null ? Number(s.step_no) : (i + 1) * 10,
           step_name: s.step_name || "", step_type: s.step_type || "RECOMMEND", actor_type: s.actor_type || "DEPT_HEAD",
-          actor_id: s.actor_id || "", actor_label: s.actor_label || "", action_required: s.action_required || "RECOMMEND",
+          actor_id: s.actor_id || "", actor_emp_id: s.actor_emp_id || null, actor_label: s.actor_label || "", action_required: s.action_required || "RECOMMEND",
           mandatory_yn: s.mandatory_yn || "Y", can_review_yn: s.can_review_yn || "Y", can_return_yn: s.can_return_yn || "Y",
           can_reject_yn: s.can_reject_yn || "Y", active_yn: s.active_yn || "Y",
+          tx_usage_count: s.tx_usage_count || 0, can_delete_yn: s.can_delete_yn || "Y",
           conditions: (s.conditions || []).map(function (c) {
             return { condition_id: c.condition_id || null, field_name: c.field_name || "LOCATION_ID", operator_code: c.operator_code || "=", value1: c.value1 == null ? "" : String(c.value1), value2: c.value2 == null ? "" : String(c.value2), active_yn: c.active_yn || "Y" };
           })
@@ -101,12 +102,22 @@ var DFWorkflowStepsPage = (function () {
       if (!st.steps.length) { el.list.innerHTML = '<div class="wfs-empty">No steps yet. Click <strong>Add Step</strong> or choose a template above.</div>'; renderHealth(); return; }
       el.list.innerHTML = st.steps.map(function (s, idx) {
         var col = s.active_yn === "Y" && resvOf(s.step_no);
+        var isSavedStep = s.step_id != null;
+        var canDelStep = !isSavedStep || (st.isSuperAdmin && s.can_delete_yn !== "N");
+        var stepDelBtn = (!isSavedStep || st.isSuperAdmin)
+          ? '<button type="button" class="wfs-btn wfs-btn-xs wfs-btn-danger-soft wfs-s-del"' + (canDelStep ? "" : ' disabled title="Cannot delete: used in ' + E(s.tx_usage_count || 1) + ' route transaction(s)"') + '><span class="fa fa-trash"></span></button>'
+          : "";
         var conds = !s.conditions.length ? '<div class="wfs-cond-empty">No conditions — always applies when active.</div>' : s.conditions.map(function (c, ci) {
+          var isSavedCond = c.condition_id != null;
+          var canDelCond = !isSavedCond || (st.isSuperAdmin && s.can_delete_yn !== "N");
+          var condDelBtn = (!isSavedCond || st.isSuperAdmin)
+            ? '<button type="button" class="wfs-btn wfs-btn-xs wfs-btn-danger-soft wfs-c-del"' + (canDelCond ? "" : ' disabled title="Cannot delete: parent step used in route transactions"') + '><span class="fa fa-trash"></span></button>'
+            : "";
           return '<div class="wfs-cond-row" data-cidx="' + ci + '"><select class="wfs-select wfs-c-field">' + opts(FIELDS, c.field_name) + '</select><select class="wfs-select wfs-c-op">' + opts(OPS, c.operator_code) + '</select>' +
             '<input type="text" class="wfs-input wfs-c-v1" placeholder="' + (c.operator_code === "IN" ? "10,20,30" : "Value 1") + '" value="' + E(c.value1) + '">' +
             '<input type="text" class="wfs-input wfs-c-v2" placeholder="Value 2" value="' + E(c.value2) + '"' + (c.operator_code === "BETWEEN" ? "" : " disabled") + '>' +
             '<label class="wfs-check"><input type="checkbox" class="wfs-c-active"' + (c.active_yn === "Y" ? " checked" : "") + '> On</label>' +
-            '<button type="button" class="wfs-btn wfs-btn-xs wfs-btn-danger-soft wfs-c-del"><span class="fa fa-trash"></span></button></div>';
+            condDelBtn + "</div>";
         }).join("");
         return '<div class="wfs-step-row' + (s.active_yn !== "Y" ? " is-inactive" : "") + (col ? " has-collision" : "") + '" data-idx="' + idx + '">' +
           '<div class="wfs-step-top"><div class="wfs-step-idx"><span class="wfs-step-num-pill">Step ' + E(s.step_no) + "</span><span>" + E(s.step_name || "Untitled") + "</span>" +
@@ -114,7 +125,7 @@ var DFWorkflowStepsPage = (function () {
           '</div><div class="wfs-actions">' +
             '<button type="button" class="wfs-btn wfs-btn-xs wfs-s-up"' + (idx === 0 ? " disabled" : "") + '><span class="fa fa-arrow-up"></span></button>' +
             '<button type="button" class="wfs-btn wfs-btn-xs wfs-s-dn"' + (idx === st.steps.length - 1 ? " disabled" : "") + '><span class="fa fa-arrow-down"></span></button>' +
-            '<button type="button" class="wfs-btn wfs-btn-xs wfs-btn-danger-soft wfs-s-del"><span class="fa fa-trash"></span></button></div></div>' +
+            stepDelBtn + '</div></div>' +
           '<div class="wfs-step-body"><div class="wfs-step-grid">' +
             '<div class="wfs-field"><label class="wfs-label">Step #</label><input type="number" class="wfs-input wfs-s-no" min="1" value="' + E(s.step_no) + '"></div>' +
             '<div class="wfs-field"><label class="wfs-label">Step Name</label><input type="text" class="wfs-input wfs-s-name" value="' + E(s.step_name) + '"></div>' +
@@ -142,7 +153,7 @@ var DFWorkflowStepsPage = (function () {
           success: function (r) {
             var arr = (r && r.ok && r.items) ? r.items : [];
             dd.innerHTML = !arr.length ? '<div class="wfs-emp-opt">No active employee found</div>' : arr.map(function (it) {
-              return '<div class="wfs-emp-opt" data-code="' + E(it.code) + '" data-label="' + E(it.label) + '"><strong>' + E(it.name) + "</strong> (" + E(it.code) + ")</div>";
+              return '<div class="wfs-emp-opt" data-id="' + E(it.id) + '" data-code="' + E(it.code) + '" data-label="' + E(it.label) + '"><strong>' + E(it.name) + "</strong> (" + E(it.code) + ")</div>";
             }).join("");
             dd.classList.add("open");
           }
@@ -156,6 +167,7 @@ var DFWorkflowStepsPage = (function () {
         dataType: "json",
         success: function (r) {
           if (!r || !r.ok) { msg("err", (r && r.error_msg) || "Load failed."); return; }
+          if (r.is_super_admin !== undefined) st.isSuperAdmin = !!r.is_super_admin;
           st.wf = r.workflow; st.steps = norm(r.steps); st.rules = r.linked_rules || []; st.resv = r.reserved_rule_steps || [];
           renderMeta(); renderSteps();
         },
@@ -204,7 +216,7 @@ var DFWorkflowStepsPage = (function () {
       var s = st.steps[Number(row.getAttribute("data-idx"))]; if (!s) return;
       if (ev.target.classList.contains("wfs-s-no")) { s.step_no = ev.target.value; renderHealth(); }
       else if (ev.target.classList.contains("wfs-s-name")) { s.step_name = ev.target.value; renderHealth(); }
-      else if (ev.target.classList.contains("wfs-s-emp-search")) { s.actor_id = ""; s.actor_label = ev.target.value; searchEmp(ev.target, ev.target.value); }
+      else if (ev.target.classList.contains("wfs-s-emp-search")) { s.actor_id = ""; s.actor_emp_id = null; s.actor_label = ev.target.value; searchEmp(ev.target, ev.target.value); }
       else if (ev.target.classList.contains("wfs-c-v1")) { s.conditions[Number(ev.target.closest(".wfs-cond-row").getAttribute("data-cidx"))].value1 = ev.target.value; renderHealth(); }
       else if (ev.target.classList.contains("wfs-c-v2")) { s.conditions[Number(ev.target.closest(".wfs-cond-row").getAttribute("data-cidx"))].value2 = ev.target.value; renderHealth(); }
     });
@@ -214,7 +226,7 @@ var DFWorkflowStepsPage = (function () {
       var s = st.steps[Number(row.getAttribute("data-idx"))]; if (!s) return;
       var cl = ev.target.classList;
       if (cl.contains("wfs-s-type")) s.step_type = ev.target.value;
-      else if (cl.contains("wfs-s-atype")) { s.actor_type = ev.target.value; s.actor_id = ""; s.actor_label = ""; renderSteps(); }
+      else if (cl.contains("wfs-s-atype")) { s.actor_type = ev.target.value; s.actor_id = ""; s.actor_emp_id = null; s.actor_label = ""; renderSteps(); }
       else if (cl.contains("wfs-s-aid")) { s.actor_id = ev.target.value; renderHealth(); }
       else if (cl.contains("wfs-s-act")) s.action_required = ev.target.value;
       else if (cl.contains("wfs-s-rev")) s.can_review_yn = ev.target.checked ? "Y" : "N";
@@ -227,15 +239,35 @@ var DFWorkflowStepsPage = (function () {
     });
     el.list.addEventListener("click", function (ev) {
       var opt = ev.target.closest(".wfs-emp-opt");
-      if (opt && opt.getAttribute("data-code")) {
+      if (opt && (opt.getAttribute("data-id") || opt.getAttribute("data-code"))) {
         var sE = st.steps[Number(opt.closest(".wfs-step-row").getAttribute("data-idx"))];
-        sE.actor_id = opt.getAttribute("data-code"); sE.actor_label = opt.getAttribute("data-label"); renderSteps(); return;
+        sE.actor_id = opt.getAttribute("data-id") || opt.getAttribute("data-code");
+        sE.actor_emp_id = opt.getAttribute("data-id") ? Number(opt.getAttribute("data-id")) : null;
+        sE.actor_label = opt.getAttribute("data-label"); renderSteps(); return;
       }
       var row = ev.target.closest(".wfs-step-row"); if (!row) return;
       var i = Number(row.getAttribute("data-idx")), s = st.steps[i];
       if (ev.target.closest(".wfs-s-up") && i > 0) { var t = s.step_no; s.step_no = st.steps[i - 1].step_no; st.steps[i - 1].step_no = t; st.steps[i] = st.steps[i - 1]; st.steps[i - 1] = s; renderSteps(); }
       else if (ev.target.closest(".wfs-s-dn") && i < st.steps.length - 1) { var t2 = s.step_no; s.step_no = st.steps[i + 1].step_no; st.steps[i + 1].step_no = t2; st.steps[i] = st.steps[i + 1]; st.steps[i + 1] = s; renderSteps(); }
-      else if (ev.target.closest(".wfs-s-del")) { st.steps.splice(i, 1); renderSteps(); }
+      else if (ev.target.closest(".wfs-s-del")) {
+        if (s.step_id != null && st.wf) {
+          apex.message.confirm('Permanently delete workflow step "' + (s.step_name || ("Step " + s.step_no)) + '"? Allowed only when no document route transactions reference it.', function (ok) {
+            if (!ok) return;
+            apex.server.process(cbs.deleteStep || "DELETE_WORKFLOW_STEP", { x01: String(s.step_id), x02: String(st.wf.workflow_id) }, {
+              dataType: "json",
+              success: function (r) {
+                if (!r || !r.ok) { msg("err", (r && r.error_msg) || "Delete failed."); return; }
+                if (r.is_super_admin !== undefined) st.isSuperAdmin = !!r.is_super_admin;
+                st.wf = r.workflow || st.wf; st.steps = norm(r.steps); st.rules = r.linked_rules || st.rules; st.resv = r.reserved_rule_steps || st.resv;
+                renderMeta(); renderSteps(); msg("ok", r.message || "Step deleted.");
+              },
+              error: function (x, ts) { msg("err", "Delete failed: " + ts); }
+            });
+          });
+        } else {
+          st.steps.splice(i, 1); renderSteps();
+        }
+      }
       else if (ev.target.closest(".wfs-c-add")) { s.conditions.push({ condition_id: null, field_name: "LOCATION_ID", operator_code: "=", value1: "", value2: "", active_yn: "Y" }); renderSteps(); }
       else if (ev.target.closest(".wfs-c-del")) { s.conditions.splice(Number(ev.target.closest(".wfs-cond-row").getAttribute("data-cidx")), 1); renderSteps(); }
     });

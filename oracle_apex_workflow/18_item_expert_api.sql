@@ -68,6 +68,19 @@ select i.item_id,
          where r.item_id = i.item_id) rule_count,
        ((select count(*) from df_purchase p where p.primary_item_id = i.item_id) +
         (select count(*) from df_purchase_item pi where pi.item_id = i.item_id)) purchase_usage_count,
+       case
+           when exists (select 1 from df_purchase p where p.primary_item_id = i.item_id)
+             or exists (select 1 from df_purchase_item pi where pi.item_id = i.item_id)
+             or exists (select 1 from df_approval_rule r where r.item_id = i.item_id)
+             or exists (select 1 from df_item_expert ie where ie.item_id = i.item_id)
+             or exists (select 1 from df_workflow_condition c
+                         where c.field_name = 'ITEM_ID'
+                           and (c.value1 = to_char(i.item_id)
+                             or c.value2 = to_char(i.item_id)
+                             or instr(',' || replace(c.value1, ' ', '') || ',', ',' || to_char(i.item_id) || ',') > 0))
+           then 'N'
+           else 'Y'
+       end can_delete_yn,
        i.created_by,
        i.created_at
   from df_item i
@@ -83,13 +96,14 @@ select ie.item_expert_id,
        i.category_id,
        i.category_code,
        i.active_yn item_active_yn,
-       upper(ie.emp_id) emp_id,
-       emp.employee_name,
-       emp.designation_name,
-       emp.emp_department_name,
-       emp.email,
-       emp.mobile,
-       nvl(emp.active_yn, 'N') emp_active_yn,
+       ie.emp_id,
+       upper(e.emp_id) emp_code,
+       trim(e.f_name || ' ' || e.l_name) employee_name,
+       trim(des.designation) designation_name,
+       trim(edep.dept_name) emp_department_name,
+       e.email,
+       e.mobile,
+       case when nvl(e.status, 0) = 1 then 'Y' else 'N' end emp_active_yn,
        ie.company_id,
        coalesce(ie.company_code, trim(co.code)) company_code,
        trim(co.name) company_name,
@@ -127,29 +141,39 @@ select ie.item_expert_id,
            when ie.effective_to is not null and trunc(sysdate) > ie.effective_to then 'EXPIRED'
            else 'CURRENT'
        end effective_status,
+       (select count(*)
+          from df_document_route dr
+          join df_document d on d.document_id = dr.document_id
+          join df_purchase p on p.document_id = d.document_id
+         where p.primary_item_id = ie.item_id
+           and (dr.assigned_emp_id = ie.emp_id or dr.delegated_from_emp_id = ie.emp_id)
+           and (ie.company_id is null or ie.company_id = d.company_id)
+           and (ie.unit_id is null or ie.unit_id = d.unit_id)
+           and (ie.location_id is null or ie.location_id = d.location_id)) tx_usage_count,
+       case
+           when exists (
+               select 1
+                 from df_document_route dr
+                 join df_document d on d.document_id = dr.document_id
+                 join df_purchase p on p.document_id = d.document_id
+                where p.primary_item_id = ie.item_id
+                  and (dr.assigned_emp_id = ie.emp_id or dr.delegated_from_emp_id = ie.emp_id)
+                  and (ie.company_id is null or ie.company_id = d.company_id)
+                  and (ie.unit_id is null or ie.unit_id = d.unit_id)
+                  and (ie.location_id is null or ie.location_id = d.location_id)
+           ) then 'N'
+           else 'Y'
+       end can_delete_yn,
        ie.created_by,
        ie.created_at
   from df_item_expert ie
   join df_item i on i.item_id = ie.item_id
+  left join employees e on e.id = ie.emp_id
+  left join designations des on des.id = e.desig_id
+  left join departments edep on edep.id = e.dept_id
   left join company co on co.id = ie.company_id
   left join branch_depo br on br.id = ie.unit_id
-  left join branch_depo loc on loc.id = ie.location_id
-  outer apply (
-      select trim(e.f_name || ' ' || e.l_name) employee_name,
-             trim(des.designation) designation_name,
-             trim(edep.dept_name) emp_department_name,
-             e.email,
-             e.mobile,
-             case when nvl(e.status, 0) = 1 then 'Y' else 'N' end active_yn
-        from employees e
-        left join designations des on des.id = e.desig_id
-        left join departments edep on edep.id = e.dept_id
-       where upper(e.emp_id) = upper(ie.emp_id)
-       order by case when nvl(e.status, 0) = 1 then 0 else 1 end,
-                e.upd_date desc nulls last,
-                e.id desc
-       fetch first 1 row only
-  ) emp;
+  left join branch_depo loc on loc.id = ie.location_id;
 
 create or replace package pkg_df_item_expert_api authid definer as
     -- Streams a CLOB safely in 8 KB chunks via HTP.PRN
@@ -177,6 +201,11 @@ create or replace package pkg_df_item_expert_api authid definer as
         p_target_yn in varchar2
     );
 
+    procedure delete_item(
+        p_item_id in number,
+        p_emp_id  in number default null
+    );
+
     -- Transactional Item Expert operations
     procedure save_item_expert_json(
         p_payload        in  clob,
@@ -190,6 +219,11 @@ create or replace package pkg_df_item_expert_api authid definer as
 
     procedure promote_expert_primary(
         p_item_expert_id in number
+    );
+
+    procedure delete_item_expert(
+        p_item_expert_id in number,
+        p_emp_id         in number default null
     );
 end pkg_df_item_expert_api;
 /
@@ -353,7 +387,7 @@ create or replace package body pkg_df_item_expert_api as
             raise_application_error(-20421, 'Selected Item does not exist.');
         end if;
 
-        if trim(l_ie.emp_id) is null then
+        if l_ie.emp_id is null then
             raise_application_error(-20422, 'Expert Employee is required.');
         end if;
 
@@ -381,12 +415,12 @@ create or replace package body pkg_df_item_expert_api as
         select count(*)
           into l_emp_cnt
           from employees e
-         where upper(e.emp_id) = upper(l_ie.emp_id)
+         where e.id = l_ie.emp_id
            and nvl(e.status, 0) = 1;
 
         if l_emp_cnt <> 1 then
             raise_application_error(-20428,
-                'Employee "' || upper(l_ie.emp_id) || '" must match exactly one active row in EMPLOYEES.');
+                'Employee ID "' || l_ie.emp_id || '" must match one active row in EMPLOYEES.');
         end if;
 
         if l_ie.active_yn = 'Y' then
@@ -396,7 +430,7 @@ create or replace package body pkg_df_item_expert_api as
               from df_item_expert x
              where x.item_expert_id <> l_ie.item_expert_id
                and x.item_id = l_ie.item_id
-               and upper(x.emp_id) = upper(l_ie.emp_id)
+               and x.emp_id = l_ie.emp_id
                and x.active_yn = 'Y'
                and nvl(x.company_id, -1)  = nvl(l_ie.company_id, -1)
                and nvl(x.unit_id, -1)     = nvl(l_ie.unit_id, -1)
@@ -406,7 +440,7 @@ create or replace package body pkg_df_item_expert_api as
 
             if l_same_emp > 0 then
                 raise_application_error(-20429,
-                    'Employee "' || upper(l_ie.emp_id) ||
+                    'Employee ID "' || l_ie.emp_id ||
                     '" already has an overlapping active assignment for this item and exact organizational scope.');
             end if;
 
@@ -464,6 +498,8 @@ create or replace package body pkg_df_item_expert_api as
                count(case when effective_status <> 'CURRENT' then 1 end)
           into l_current_experts, l_primary_experts, l_non_curr_experts
           from v_df_item_expert_admin;
+
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
 
         apex_json.open_object('kpis');
         apex_json.write('total_items',       l_total_items);
@@ -529,6 +565,7 @@ create or replace package body pkg_df_item_expert_api as
             apex_json.write('total_expert_count',    it.total_expert_count);
             apex_json.write('rule_count',            it.rule_count);
             apex_json.write('purchase_usage_count',  it.purchase_usage_count);
+            apex_json.write('can_delete_yn',         it.can_delete_yn);
             apex_json.write('created_by',            it.created_by);
             apex_json.write('created_at',            to_char(it.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -560,7 +597,8 @@ create or replace package body pkg_df_item_expert_api as
             apex_json.write('item_name',           ex.item_name);
             apex_json.write('item_active_yn',      ex.item_active_yn);
             apex_json.write('emp_id',              ex.emp_id);
-            apex_json.write('employee_name',       nvl(ex.employee_name, ex.emp_id));
+            apex_json.write('emp_code',            nvl(ex.emp_code, to_char(ex.emp_id)));
+            apex_json.write('employee_name',       nvl(ex.employee_name, nvl(ex.emp_code, to_char(ex.emp_id))));
             apex_json.write('designation_name',    ex.designation_name);
             apex_json.write('emp_department_name', ex.emp_department_name);
             apex_json.write('email',               ex.email);
@@ -583,6 +621,8 @@ create or replace package body pkg_df_item_expert_api as
             apex_json.write('scope_specificity',   ex.scope_specificity);
             apex_json.write('scope_summary',       ex.scope_summary);
             apex_json.write('effective_status',    ex.effective_status);
+            apex_json.write('tx_usage_count',      ex.tx_usage_count);
+            apex_json.write('can_delete_yn',       ex.can_delete_yn);
             apex_json.write('created_by',          ex.created_by);
             apex_json.write('created_at',          to_char(ex.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -599,49 +639,41 @@ create or replace package body pkg_df_item_expert_api as
         apex_json.open_array('employees');
         if l_q is not null and length(l_q) >= 1 then
             for e in (
-                select emp_code, employee_name, designation_name, department_name, email,
-                       company_id, company_code, unit_id, unit_code,
-                       location_id, location_code, department_id
-                  from (
-                        select upper(emp.emp_id) emp_code,
-                               trim(emp.f_name || ' ' || emp.l_name) employee_name,
-                               trim(des.designation) designation_name,
-                               trim(dep.dept_name) department_name,
-                               emp.email,
-                               emp.com_id company_id,
-                               trim(co.code) company_code,
-                               emp.branch_id unit_id,
-                               trim(br.code) unit_code,
-                               emp.loc_id location_id,
-                               trim(loc.code) location_code,
-                               emp.dept_id department_id,
-                               row_number() over (
-                                   partition by upper(emp.emp_id)
-                                   order by emp.upd_date desc nulls last, emp.id desc
-                               ) rn
-                          from employees emp
-                          left join designations des on des.id = emp.desig_id
-                          left join departments dep on dep.id = emp.dept_id
-                          left join company co on co.id = emp.com_id
-                          left join branch_depo br on br.id = emp.branch_id
-                          left join branch_depo loc on loc.id = emp.loc_id
-                         where nvl(emp.status, 0) = 1
-                           and emp.emp_id is not null
-                           and (upper(emp.emp_id) like '%' || l_q || '%'
-                             or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
-                             or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
-                             or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
-                             or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
-                       )
-                 where rn = 1
-                 order by case when emp_code like l_q || '%' then 0 else 1 end,
-                          employee_name,
-                          emp_code
+                select emp.id employee_id,
+                       upper(emp.emp_id) emp_code,
+                       trim(emp.f_name || ' ' || emp.l_name) employee_name,
+                       trim(des.designation) designation_name,
+                       trim(dep.dept_name) department_name,
+                       emp.email,
+                       emp.com_id company_id,
+                       trim(co.code) company_code,
+                       emp.branch_id unit_id,
+                       trim(br.code) unit_code,
+                       emp.loc_id location_id,
+                       trim(loc.code) location_code,
+                       emp.dept_id department_id
+                  from employees emp
+                  left join designations des on des.id = emp.desig_id
+                  left join departments dep on dep.id = emp.dept_id
+                  left join company co on co.id = emp.com_id
+                  left join branch_depo br on br.id = emp.branch_id
+                  left join branch_depo loc on loc.id = emp.loc_id
+                 where nvl(emp.status, 0) = 1
+                   and (to_char(emp.id) = l_q
+                     or upper(emp.emp_id) like '%' || l_q || '%'
+                     or upper(trim(emp.f_name || ' ' || emp.l_name)) like '%' || l_q || '%'
+                     or upper(nvl(des.designation, ' ')) like '%' || l_q || '%'
+                     or upper(nvl(dep.dept_name, ' ')) like '%' || l_q || '%'
+                     or upper(nvl(emp.email, ' ')) like '%' || l_q || '%')
+                 order by case when upper(emp.emp_id) like l_q || '%' or to_char(emp.id) = l_q then 0 else 1 end,
+                          trim(emp.f_name || ' ' || emp.l_name),
+                          emp.id
                  fetch first 25 rows only
             ) loop
                 apex_json.open_object;
-                apex_json.write('code',             e.emp_code);
-                apex_json.write('name',             nvl(e.employee_name, e.emp_code));
+                apex_json.write('id',               e.employee_id);
+                apex_json.write('code',             nvl(e.emp_code, to_char(e.employee_id)));
+                apex_json.write('name',             nvl(e.employee_name, nvl(e.emp_code, to_char(e.employee_id))));
                 apex_json.write('designation_name', e.designation_name);
                 apex_json.write('department_name',  e.department_name);
                 apex_json.write('email',            e.email);
@@ -887,6 +919,84 @@ create or replace package body pkg_df_item_expert_api as
     end toggle_item_active;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Item (Only When No Purchases/Rules/Experts/Conditions)
+    -- -------------------------------------------------------------------------
+    procedure delete_item(
+        p_item_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_code      df_item.item_code%type;
+        l_pur_cnt   number;
+        l_rule_cnt  number;
+        l_exp_cnt   number;
+        l_cond_cnt  number;
+        l_started   boolean := false;
+    begin
+        savepoint sp_delete_item;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete items');
+        l_started := true;
+
+        begin
+            select item_code
+              into l_code
+              from df_item
+             where item_id = p_item_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20415, 'Item not found: ' || p_item_id);
+        end;
+
+        select (select count(*) from df_purchase where primary_item_id = p_item_id) +
+               (select count(*) from df_purchase_item where item_id = p_item_id)
+          into l_pur_cnt
+          from dual;
+        if l_pur_cnt > 0 then
+            raise_application_error(-20445,
+                'Cannot delete item "' || l_code || '" because ' || l_pur_cnt ||
+                ' procurement transaction(s) reference it. Deactivate it instead.');
+        end if;
+
+        select count(*) into l_rule_cnt from df_approval_rule where item_id = p_item_id;
+        if l_rule_cnt > 0 then
+            raise_application_error(-20446,
+                'Cannot delete item "' || l_code || '" because ' || l_rule_cnt ||
+                ' approval policy rule(s) reference it. Delete unused policies first.');
+        end if;
+
+        select count(*)
+          into l_cond_cnt
+          from df_workflow_condition
+         where field_name = 'ITEM_ID'
+           and (value1 = to_char(p_item_id)
+             or value2 = to_char(p_item_id)
+             or instr(',' || replace(value1, ' ', '') || ',', ',' || to_char(p_item_id) || ',') > 0);
+        if l_cond_cnt > 0 then
+            raise_application_error(-20447,
+                'Cannot delete item "' || l_code || '" because ' || l_cond_cnt ||
+                ' workflow step condition(s) reference it.');
+        end if;
+
+        select count(*) into l_exp_cnt from df_item_expert where item_id = p_item_id;
+        if l_exp_cnt > 0 then
+            raise_application_error(-20448,
+                'Cannot delete item "' || l_code || '" because ' || l_exp_cnt ||
+                ' item expert assignment(s) exist. Delete unused expert assignments first.');
+        end if;
+
+        delete from df_item where item_id = p_item_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_item;
+            raise;
+    end delete_item;
+
+    -- -------------------------------------------------------------------------
     -- Atomic Save: Create or Update DF_ITEM_EXPERT
     -- -------------------------------------------------------------------------
     procedure save_item_expert_json(
@@ -896,7 +1006,8 @@ create or replace package body pkg_df_item_expert_api as
         l_root       json_object_t;
         l_ie_id      number;
         l_item_id    number;
-        l_emp_id     varchar2(30);
+        l_emp_raw    varchar2(60);
+        l_emp_id     number;
         l_comp_id    number;
         l_comp_code  varchar2(30);
         l_unit_id    number;
@@ -921,7 +1032,24 @@ create or replace package body pkg_df_item_expert_api as
 
         l_ie_id      := json_num(l_root, 'item_expert_id', 'Item Expert ID');
         l_item_id    := json_num(l_root, 'item_id', 'Item');
-        l_emp_id     := upper(substr(json_str(l_root, 'emp_id'), 1, 30));
+        l_emp_raw    := trim(json_str(l_root, 'emp_id'));
+        if l_emp_raw is not null then
+            if regexp_like(l_emp_raw, '^\d+$') then
+                l_emp_id := to_number(l_emp_raw);
+            else
+                begin
+                    select e.id into l_emp_id
+                      from employees e
+                     where upper(e.emp_id) = upper(l_emp_raw)
+                       and nvl(e.status, 0) = 1
+                       and rownum = 1;
+                exception
+                    when no_data_found then
+                        raise_application_error(-20428,
+                            'Employee "' || upper(l_emp_raw) || '" was not found as an active row in EMPLOYEES.');
+                end;
+            end if;
+        end if;
         l_comp_id    := json_num(l_root, 'company_id', 'Company ID');
         l_comp_code  := substr(json_str(l_root, 'company_code'), 1, 30);
         l_unit_id    := json_num(l_root, 'unit_id', 'Unit ID');
@@ -1085,6 +1213,61 @@ create or replace package body pkg_df_item_expert_api as
             rollback to sp_promote_expert;
             raise;
     end promote_expert_primary;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Item Expert (Only When No Route Transactions Used It)
+    -- -------------------------------------------------------------------------
+    procedure delete_item_expert(
+        p_item_expert_id in number,
+        p_emp_id         in number default null
+    ) is
+        l_ie      df_item_expert%rowtype;
+        l_tx_cnt  number;
+        l_started boolean := false;
+    begin
+        savepoint sp_delete_item_expert;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete item expert assignments');
+        l_started := true;
+
+        begin
+            select *
+              into l_ie
+              from df_item_expert
+             where item_expert_id = p_item_expert_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20432, 'Item expert assignment not found: ' || p_item_expert_id);
+        end;
+
+        select count(*)
+          into l_tx_cnt
+          from df_document_route dr
+          join df_document d on d.document_id = dr.document_id
+          join df_purchase p on p.document_id = d.document_id
+         where p.primary_item_id = l_ie.item_id
+           and (dr.assigned_emp_id = l_ie.emp_id or dr.delegated_from_emp_id = l_ie.emp_id)
+           and (l_ie.company_id is null or l_ie.company_id = d.company_id)
+           and (l_ie.unit_id is null or l_ie.unit_id = d.unit_id)
+           and (l_ie.location_id is null or l_ie.location_id = d.location_id);
+
+        if l_tx_cnt > 0 then
+            raise_application_error(-20449,
+                'Cannot delete item expert assignment because ' || l_tx_cnt ||
+                ' document route transaction(s) have already used this expert for this item. Deactivate or end-date it instead.');
+        end if;
+
+        delete from df_item_expert where item_expert_id = p_item_expert_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_delete_item_expert;
+            raise;
+    end delete_item_expert;
 
 end pkg_df_item_expert_api;
 /

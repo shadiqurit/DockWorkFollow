@@ -15,26 +15,27 @@
 --   [5/6] Sequential multiple reviews (Reviewer 1 -> back -> Reviewer 2 -> back)
 --         + 5-tier (>4 levels) extensibility check
 --   [6/6] Post-approval EMPLOYEE + DEPARTMENT distribution and view security
+--   [7/7] Super Admin only delete guard and no-transaction protection (all DF_* tables)
 -- =============================================================================
 
 declare
-    type t_emp_tab is table of varchar2(30) index by pls_integer;
+    type t_emp_tab is table of number index by pls_integer;
     l_emps t_emp_tab;
     l_emp_cnt pls_integer := 0;
 
-    l_creator       varchar2(30);
-    l_fac_creator   varchar2(30);
-    l_dept_head     varchar2(30);
-    l_item_expert   varchar2(30);
-    l_hpd           varchar2(30);
-    l_ed            varchar2(30);
-    l_fd            varchar2(30);
-    l_md            varchar2(30);
-    l_ec            varchar2(30);
-    l_rev1          varchar2(30);
-    l_rev2          varchar2(30);
-    l_recipient     varchar2(30);
-    l_dept_member   varchar2(30);
+    l_creator       number;
+    l_fac_creator   number;
+    l_dept_head     number;
+    l_item_expert   number;
+    l_hpd           number;
+    l_ed            number;
+    l_fd            number;
+    l_md            number;
+    l_ec            number;
+    l_rev1          number;
+    l_rev2          number;
+    l_recipient     number;
+    l_dept_member   number;
 
     l_creator_dept  number;
     l_fac_dept      number;
@@ -62,9 +63,9 @@ declare
     l_doc_no_fac    varchar2(60);
 
     l_status        varchar2(20);
-    l_emp           varchar2(30);
+    l_emp           number;
     l_action        varchar2(20);
-    l_final_emp     varchar2(30);
+    l_final_emp     number;
     l_v2_cnt        number;
     l_review_cnt    pls_integer := 0;
     l_returned_once boolean := false;
@@ -73,6 +74,18 @@ declare
     l_seed_cnt      number;
     l_step_label    varchar2(200) := 'INIT';
     l_guard         pls_integer := 0;
+    l_sa_emp        number;
+    l_non_sa_emp    number;
+    l_tmp_type_id   number;
+    l_tmp_wf_id     number;
+    l_tmp_rule_id   number;
+    l_tmp_role_id   number;
+    l_tmp_asg_id    number;
+    l_tmp_item_id   number;
+    l_tmp_exp_id    number;
+    l_tmp_doc_id    number;
+    l_used_asg_id   number;
+    l_blocked       boolean;
 
     procedure add_fallback_employee(
         p_id      number,
@@ -88,7 +101,7 @@ declare
 
     procedure assign_role(
         p_role_code     varchar2,
-        p_emp           varchar2,
+        p_emp           number,
         p_company_id    number,
         p_unit_id       number,
         p_location_id   number,
@@ -151,30 +164,30 @@ begin
     -- -------------------------------------------------------------------------
     l_step_label := '[1/6] Picking active employees';
     for r in (
-        select e.employee_code
+        select e.employee_id
           from v_df_employee e
          where e.active_yn = 'Y'
-           and e.employee_code not like 'TEST-%'
-           and e.employee_code not like 'SMK-%'
+           and nvl(e.employee_code, ' ') not like 'TEST-%'
+           and nvl(e.employee_code, ' ') not like 'SMK-%'
            and not exists (
                select 1 from df_delegation dl
-                where upper(dl.from_emp_id) = e.employee_code
+                where dl.from_emp_id = e.employee_id
                   and dl.active_yn = 'Y'
                   and trunc(sysdate) between dl.start_date and dl.end_date)
          order by case when e.department_id is not null then 0 else 1 end, e.employee_id
     ) loop
         l_emp_cnt := l_emp_cnt + 1;
-        l_emps(l_emp_cnt) := r.employee_code;
+        l_emps(l_emp_cnt) := r.employee_id;
         exit when l_emp_cnt = 13;
     end loop;
 
     if l_emp_cnt < 13 then
         -- Fallback for empty/minimal dev schema without 13 HR employees
         for i in (l_emp_cnt + 1) .. 13 loop
-            l_emps(i) := 'SMK-' || to_char(i, 'FM00') || '-' || to_char(df_document_seq.nextval);
+            l_emps(i) := -990000 - i - mod(df_document_seq.nextval, 10000);
             add_fallback_employee(
-                p_id      => -990000 - i - mod(df_document_seq.nextval, 10000),
-                p_emp_id  => l_emps(i),
+                p_id      => l_emps(i),
+                p_emp_id  => 'SMK-' || to_char(i, 'FM00') || '-' || to_char(df_document_seq.nextval),
                 p_name    => 'SMOKE ' || i,
                 p_dept_id => case when i = 13 then c_dept_fallback + 10 else c_dept_fallback end,
                 p_loc_id  => case when i = 2 then c_loc_fac else c_loc_hdo end);
@@ -196,11 +209,11 @@ begin
     l_dept_member := l_emps(13);
 
     select nvl(department_id, c_dept_fallback) into l_creator_dept
-      from v_df_employee where employee_code = l_creator;
+      from v_df_employee where employee_id = l_creator;
     select nvl(department_id, c_dept_fallback) into l_fac_dept
-      from v_df_employee where employee_code = l_fac_creator;
+      from v_df_employee where employee_id = l_fac_creator;
     select department_id into l_dept_mem_dept
-      from v_df_employee where employee_code = l_dept_member;
+      from v_df_employee where employee_id = l_dept_member;
 
     -- Isolated test workflow (scoped to c_com_id so real company setups never interfere)
     insert into df_workflow(
@@ -457,7 +470,7 @@ begin
         p_recipient_type => 'EMPLOYEE', p_recipient_emp_id => l_recipient,
         p_message => 'Direct employee copy');
     select max(distribution_id) into l_dist_id from df_distribution
-     where document_id = l_doc_hdo and upper(recipient_emp_id) = upper(l_recipient);
+     where document_id = l_doc_hdo and recipient_emp_id = l_recipient;
     pkg_df_distribution.mark_viewed(l_dist_id, l_recipient);
     pkg_df_distribution.acknowledge_document(l_dist_id, l_recipient);
 
@@ -477,12 +490,134 @@ begin
         raise_application_error(-20800, 'Smoke test did not reach expected final state.');
     end if;
 
-    dbms_output.put_line('PASS [1/6]: Seeded unified Pre-Procurement config valid.');
-    dbms_output.put_line('PASS [2/6]: Company+Location numbering -> ' || l_doc_no_hdo || ' | ' || l_doc_no_fac);
-    dbms_output.put_line('PASS [3/6]: Unified Approx. Amount tiers (8k->HPD, 35k->ED, 150k->FD) verified.');
-    dbms_output.put_line('PASS [4/6]: Return -> Edit 350k -> Resubmit rebuilt route v2 (FD + MD).');
-    dbms_output.put_line('PASS [5/6]: Sequential multiple review (2 reviewers) + 5-tier (>4 levels) verified.');
-    dbms_output.put_line('PASS [6/6]: Internal EMPLOYEE + DEPARTMENT distribution and view security verified.');
+    -- -------------------------------------------------------------------------
+    -- [7/7] Super Admin Only Delete and No-Transaction Protection
+    -- -------------------------------------------------------------------------
+    l_step_label := '[7/7] Super Admin delete guard and no-transaction protection';
+
+    -- Pick (or temporarily mark inside rolled-back transaction) one Super Admin and one non-Super-Admin
+    l_sa_emp     := l_emps(1);
+    l_non_sa_emp := l_emps(2);
+    update employees set user_grp = 1 where id = l_sa_emp;
+    update employees set user_grp = 10 where id = l_non_sa_emp; -- Admin (not Super Admin)
+
+    -- Create unused temporary master records + one unsubmitted DRAFT document
+    insert into df_document_type(type_code, type_name, number_prefix, is_purchase_yn)
+    values ('SMKTMP', 'Smoke Temp Type', 'SMKT', 'N')
+    returning type_id into l_tmp_type_id;
+
+    insert into df_workflow(workflow_code, workflow_name, type_id, version_no, priority_no, active_yn)
+    values ('SMK_TMP_WF', 'Smoke Temp Workflow', l_tmp_type_id, 1, 100, 'N')
+    returning workflow_id into l_tmp_wf_id;
+
+    insert into df_approval_rule(workflow_id, rule_name, min_amount, max_amount, priority_no, active_yn)
+    values (l_tmp_wf_id, 'Smoke Temp Policy', 0, null, 100, 'N')
+    returning rule_id into l_tmp_rule_id;
+
+    insert into df_role(role_code, role_name, active_yn)
+    values ('SMK_TMP_ROLE', 'Smoke Temp Role', 'Y')
+    returning role_id into l_tmp_role_id;
+
+    insert into df_role_assignment(role_id, emp_id, priority_no, active_yn)
+    values (l_tmp_role_id, l_emps(3), 100, 'Y')
+    returning assignment_id into l_tmp_asg_id;
+
+    insert into df_item(item_code, item_name, active_yn)
+    values ('SMK-TMP-ITEM', 'Smoke Temp Item', 'Y')
+    returning item_id into l_tmp_item_id;
+
+    insert into df_item_expert(item_id, emp_id, primary_yn, priority_no, active_yn)
+    values (l_tmp_item_id, l_emps(4), 'Y', 100, 'Y')
+    returning item_expert_id into l_tmp_exp_id;
+
+    pkg_df_document.create_document(
+        p_type_id => l_pur_type_id, p_subject => 'Smoke Unsubmitted Draft',
+        p_body_clob => to_clob('Draft only'), p_creator_emp_id => l_creator,
+        p_department_id => l_creator_dept, p_unit_id => c_unit_id,
+        p_company_id => c_com_id, p_location_id => c_loc_hdo,
+        p_total_amount => 1000, p_document_id => l_tmp_doc_id);
+
+    -- A) Non-Super-Admin (even regular Admin user_grp=10) MUST be blocked from deleting unused records
+    l_blocked := false;
+    begin
+        pkg_df_role_api.delete_role_assignment(l_tmp_asg_id, l_non_sa_emp);
+    exception
+        when others then
+            if sqlcode = -20085 then l_blocked := true; else raise; end if;
+    end;
+    if not l_blocked then
+        raise_application_error(-20820, 'Non-Super-Admin was allowed to delete a role assignment!');
+    end if;
+
+    l_blocked := false;
+    begin
+        pkg_df_document.delete_document(l_tmp_doc_id, l_non_sa_emp);
+    exception
+        when others then
+            if sqlcode = -20085 then l_blocked := true; else raise; end if;
+    end;
+    if not l_blocked then
+        raise_application_error(-20821, 'Non-Super-Admin was allowed to delete a draft document!');
+    end if;
+
+    -- B) Super Admin MUST be blocked from deleting ANY record that already has transactions
+    l_blocked := false;
+    begin
+        pkg_df_document.delete_document(l_doc_hdo, l_sa_emp);
+    exception
+        when others then
+            if sqlcode = -20086 then l_blocked := true; else raise; end if;
+    end;
+    if not l_blocked then
+        raise_application_error(-20822, 'Super Admin was allowed to delete a submitted/approved document!');
+    end if;
+
+    l_blocked := false;
+    begin
+        pkg_df_item_expert_api.delete_item(l_item_id, l_sa_emp);
+    exception
+        when others then
+            if sqlcode = -20445 then l_blocked := true; else raise; end if;
+    end;
+    if not l_blocked then
+        raise_application_error(-20823, 'Super Admin was allowed to delete an item with purchase transactions!');
+    end if;
+
+    select max(ra.assignment_id) into l_used_asg_id
+      from df_role_assignment ra
+      join df_role r on r.role_id = ra.role_id
+     where r.role_code = 'DEPT_HEAD'
+       and ra.emp_id = l_dept_head
+       and ra.company_id = c_com_id;
+
+    l_blocked := false;
+    begin
+        pkg_df_role_api.delete_role_assignment(l_used_asg_id, l_sa_emp);
+    exception
+        when others then
+            if sqlcode = -20640 then l_blocked := true; else raise; end if;
+    end;
+    if not l_blocked then
+        raise_application_error(-20824, 'Super Admin was allowed to delete a role assignment used in route transactions!');
+    end if;
+
+    -- C) Super Admin CAN cleanly delete unused DF records and unsubmitted DRAFT documents
+    pkg_df_document.delete_document(l_tmp_doc_id, l_sa_emp);
+    pkg_df_item_expert_api.delete_item_expert(l_tmp_exp_id, l_sa_emp);
+    pkg_df_item_expert_api.delete_item(l_tmp_item_id, l_sa_emp);
+    pkg_df_role_api.delete_role_assignment(l_tmp_asg_id, l_sa_emp);
+    pkg_df_role_api.delete_role(l_tmp_role_id, l_sa_emp);
+    pkg_df_approval_rule_api.delete_rule(l_tmp_rule_id, l_sa_emp);
+    pkg_df_workflow_api.delete_workflow(l_tmp_wf_id, l_sa_emp);
+    pkg_df_document_type_api.delete_document_type(l_tmp_type_id, l_sa_emp);
+
+    dbms_output.put_line('PASS [1/7]: Seeded unified Pre-Procurement config valid.');
+    dbms_output.put_line('PASS [2/7]: Company+Location numbering -> ' || l_doc_no_hdo || ' | ' || l_doc_no_fac);
+    dbms_output.put_line('PASS [3/7]: Unified Approx. Amount tiers (8k->HPD, 35k->ED, 150k->FD) verified.');
+    dbms_output.put_line('PASS [4/7]: Return -> Edit 350k -> Resubmit rebuilt route v2 (FD + MD).');
+    dbms_output.put_line('PASS [5/7]: Sequential multiple review (2 reviewers) + 5-tier (>4 levels) verified.');
+    dbms_output.put_line('PASS [6/7]: Internal EMPLOYEE + DEPARTMENT distribution and view security verified.');
+    dbms_output.put_line('PASS [7/7]: Super Admin only delete and no-transaction protection verified across DF_* tables.');
 
     rollback to df_smoke_start;
     dbms_output.put_line('CLEANUP: All smoke-test rows rolled back cleanly.');

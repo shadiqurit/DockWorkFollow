@@ -33,9 +33,11 @@ prompt [13/15] Items and Item Experts API (Page 103)
 @@18_item_expert_api.sql
 prompt [14/16] Document Types and Number Formats API (Page 101)
 @@19_document_type_api.sql
-prompt [15/16] Roles and Role Assignments API (Pages 104/105)
+prompt [15/17] Roles and Role Assignments API (Pages 104/105)
 @@20_role_assignment_api.sql
-prompt [16/16] Compile validation
+prompt [16/17] Super Admin delete guard triggers (all DF_* tables)
+@@21_super_admin_delete_guards.sql
+prompt [17/17] Compile validation
 @@12_validate_install.sql
 
 prompt Installation completed successfully.

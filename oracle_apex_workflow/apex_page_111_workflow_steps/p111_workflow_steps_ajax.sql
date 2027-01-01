@@ -1,6 +1,7 @@
 -- =============================================================================
 -- Page 111 - AJAX Callbacks (Processing -> Ajax Callback)
--- Apply Authorization Scheme: WORKFLOW_ADMIN on all three callbacks.
+-- Apply Authorization Scheme: WORKFLOW_ADMIN on all four callbacks.
+-- Note: DELETE_WORKFLOW_STEP enforces Super Admin ONLY (EMPLOYEES.USER_GRP = 1).
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
@@ -82,6 +83,32 @@ begin
     apex_json.open_object;
     apex_json.write('ok', true);
     pkg_df_step_preview_api.write_employee_search_json(apex_application.g_x01);
+    apex_json.close_object;
+exception
+    when others then
+        apex_json.open_object;
+        apex_json.write('ok', false);
+        apex_json.write('error_msg', regexp_replace(sqlerrm, '^ORA-[0-9]{5}:\s*', ''));
+        apex_json.close_object;
+end;
+
+
+-- -----------------------------------------------------------------------------
+-- 4. Ajax Callback Name: DELETE_WORKFLOW_STEP (Super Admin Only, No Transactions)
+-- -----------------------------------------------------------------------------
+declare
+    l_step_id number := to_number(apex_application.g_x01);
+    l_wf_id   number := to_number(apex_application.g_x02);
+begin
+    pkg_df_step_preview_api.delete_workflow_step(p_step_id => l_step_id);
+
+    apex_json.open_object;
+    apex_json.write('ok', true);
+    apex_json.write('step_id', l_step_id);
+    apex_json.write('message', 'Workflow step deleted permanently.');
+    if l_wf_id is not null then
+        pkg_df_step_preview_api.write_workflow_steps_json(l_wf_id);
+    end if;
     apex_json.close_object;
 exception
     when others then

@@ -11,8 +11,10 @@ DFItemsExpertsPage.init({
     list: "LIST_ITEMS_EXPERTS",
     saveItem: "SAVE_ITEM",
     toggleItem: "TOGGLE_ITEM_ACTIVE",
+    deleteItem: "DELETE_ITEM",
     saveExpert: "SAVE_ITEM_EXPERT",
     toggleExpert: "TOGGLE_EXPERT_ACTIVE",
+    deleteExpert: "DELETE_ITEM_EXPERT",
     promotePrimary: "PROMOTE_EXPERT_PRIMARY",
     searchEmployees: "SEARCH_EMPLOYEES"
   }

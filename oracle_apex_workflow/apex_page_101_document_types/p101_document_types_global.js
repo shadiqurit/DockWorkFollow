@@ -3,7 +3,7 @@ window.DFDocumentTypesPage = (function () {
   "use strict";
   var cfg, root, $ = {}, done = false;
   var st = {
-    today: "", page109Url: "", kpis: {}, types: [], fmts: [], companies: [], locations: [],
+    today: "", page109Url: "", isSuperAdmin: false, kpis: {}, types: [], fmts: [], companies: [], locations: [],
     tab: "studio", selId: null, fStatus: "ALL", q: "", dq: "", dType: "", dComp: "", dReset: "ALL",
     edTypeId: null, edFmtId: null, prefixManual: false, saving: false
   };
@@ -66,6 +66,7 @@ window.DFDocumentTypesPage = (function () {
 
   function hydrate(d) {
     if (!d) return;
+    if (d.is_super_admin !== undefined) st.isSuperAdmin = !!d.is_super_admin;
     if (d.kpis) st.kpis = d.kpis;
     if (Array.isArray(d.doc_types)) st.types = d.doc_types;
     if (Array.isArray(d.number_formats)) st.fmts = d.number_formats;
@@ -75,9 +76,10 @@ window.DFDocumentTypesPage = (function () {
 
   function fmtBtns(f) {
     var tog = f.active_yn === "Y" ? "N" : "Y";
+    var del = st.isSuperAdmin ? B("dt-btn-xs dt-btn-rss", "del-f", f.number_format_id, "Delete", f.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: serial numbers already issued"') : "";
     return B("dt-btn-xs", "ed-f", f.number_format_id, "Edit") +
       B("dt-btn-xs", "cl-f", f.number_format_id, "Clone") +
-      B("dt-btn-xs " + (f.active_yn === "Y" ? "dt-btn-rss" : "dt-btn-ems"), "tog-f", f.number_format_id, f.active_yn === "Y" ? "Disable" : "Enable", ' data-yn="' + tog + '"');
+      B("dt-btn-xs " + (f.active_yn === "Y" ? "dt-btn-rss" : "dt-btn-ems"), "tog-f", f.number_format_id, f.active_yn === "Y" ? "Disable" : "Enable", ' data-yn="' + tog + '"') + del;
   }
 
   var tLbl = function (t) { return t.type_name + " (" + t.type_code + ")"; };
@@ -127,9 +129,10 @@ window.DFDocumentTypesPage = (function () {
     var t = byId(st.types, "type_id", st.selId);
     if (!t) { $["dt-detail"].innerHTML = '<div class="dt-empty">Select a document type or click <b>New Type</b>.</div>'; return; }
     var fmts = fmtsOf(t.type_id), locked = Number(t.document_count) > 0, tog = t.active_yn === "Y" ? "N" : "Y";
+    var delT = st.isSuperAdmin ? B("dt-btn-sm dt-btn-rss", "del-t", t.type_id, "Delete", t.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: documents, workflows, or issued serials exist"') : "";
     var h = '<div class="dt-det-hd"><div><div class="dt-row"><span class="dt-code">' + E(t.type_code) + '</span><strong style="font-size:17px;">' + E(t.type_name) + "</strong>" + badge(t) + (locked ? S("dt-b-cy", "Protected") : "") + '</div><p class="dt-sub">' + E(t.description || "No description provided.") + '</p></div><div class="dt-row">' +
       B("dt-btn-sm", "ed-t", t.type_id, "Edit") + B("dt-btn-sm dt-btn-ins", "test-t", t.type_id, "Test No") +
-      B("dt-btn-sm " + (t.active_yn === "Y" ? "dt-btn-rss" : "dt-btn-ems"), "tog-t", t.type_id, t.active_yn === "Y" ? "Deactivate" : "Activate", ' data-yn="' + tog + '"') +
+      B("dt-btn-sm " + (t.active_yn === "Y" ? "dt-btn-rss" : "dt-btn-ems"), "tog-t", t.type_id, t.active_yn === "Y" ? "Deactivate" : "Activate", ' data-yn="' + tog + '"') + delT +
       '</div></div><div class="dt-det-bd">';
 
     if (t.active_yn === "Y" && t.has_global_template_yn !== "Y") {
@@ -359,6 +362,17 @@ window.DFDocumentTypesPage = (function () {
       else if (a === "prov") runBtn(b, cfg.callbacks.provisionDefault, { x01: id });
       else if (a === "tog-t") runBtn(b, cfg.callbacks.toggleType, { x01: id, x02: b.getAttribute("data-yn") });
       else if (a === "tog-f") runBtn(b, cfg.callbacks.toggleFormat, { x01: id, x02: b.getAttribute("data-yn") });
+      else if (a === "del-t") {
+        var dtObj = byId(st.types, "type_id", id);
+        apex.message.confirm('Permanently delete document type "' + (dtObj ? dtObj.type_name : id) + '"? This is allowed only when no documents, workflows, or serial numbers exist.', function (ok) {
+          if (ok) runBtn(b, cfg.callbacks.deleteType || "DELETE_DOC_TYPE", { x01: id });
+        });
+      }
+      else if (a === "del-f") {
+        apex.message.confirm("Permanently delete this unused number format?", function (ok) {
+          if (ok) runBtn(b, cfg.callbacks.deleteFormat || "DELETE_NUMBER_FORMAT", { x01: id });
+        });
+      }
     });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeDrw(); });
     setTab(cfg.defaultTab); renderAll(); done = true;

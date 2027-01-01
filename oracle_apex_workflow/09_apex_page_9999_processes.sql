@@ -16,17 +16,20 @@ end;
 -- PROCESS 2
 -- Application process point: After Authentication
 -- Create protected application items:
---   G_EMP_ID, G_UNAME, G_USER_GRP, USER_ID, G_COM_ID, G_COM_CODE
+--   G_EMP_ID (EMPLOYEES.ID numeric PK), G_EMP_CODE (EMPLOYEES.EMP_ID code),
+--   G_UNAME, G_USER_GRP, USER_ID, G_COM_ID, G_COM_CODE
 -- P9999_COMPANY is optional; when null, the employee's COM_ID is used.
 declare
     l_employee_company_id employees.com_id%type;
     l_selected_company_id company.id%type;
 begin
-    select upper(trim(e.emp_id)),
+    select e.id,
+           upper(trim(e.emp_id)),
            e.user_grp,
            e.id,
            e.com_id
       into :G_EMP_ID,
+           :G_EMP_CODE,
            :G_USER_GRP,
            :USER_ID,
            l_employee_company_id
@@ -34,7 +37,7 @@ begin
      where upper(trim(e.emp_id)) = upper(trim(:APP_USER))
        and nvl(e.status, 0) = 1;
 
-    :G_UNAME := :G_EMP_ID;
+    :G_UNAME := :G_EMP_CODE;
     l_selected_company_id := nvl(:P9999_COMPANY, l_employee_company_id);
 
     if l_selected_company_id is null then

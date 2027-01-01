@@ -33,8 +33,10 @@ window.DFItemsExpertsPage = (function () {
       list: "LIST_ITEMS_EXPERTS",
       saveItem: "SAVE_ITEM",
       toggleItem: "TOGGLE_ITEM_ACTIVE",
+      deleteItem: "DELETE_ITEM",
       saveExpert: "SAVE_ITEM_EXPERT",
       toggleExpert: "TOGGLE_EXPERT_ACTIVE",
+      deleteExpert: "DELETE_ITEM_EXPERT",
       promotePrimary: "PROMOTE_EXPERT_PRIMARY",
       searchEmployees: "SEARCH_EMPLOYEES"
     }
@@ -50,6 +52,7 @@ window.DFItemsExpertsPage = (function () {
     today: "",
     page113Url: "",
     page106Url: "",
+    isSuperAdmin: false,
     kpis: {
       total_items: 0,
       active_items: 0,
@@ -262,6 +265,12 @@ window.DFItemsExpertsPage = (function () {
       }, onSuccess, onError);
     },
 
+    deleteItem: function (itemId, onSuccess, onError) {
+      api.call(cfg.callbacks.deleteItem || "DELETE_ITEM", {
+        x01: String(itemId)
+      }, onSuccess, onError);
+    },
+
     saveExpert: function (payload, onSuccess, onError) {
       var chunks = apex.server.chunk(JSON.stringify(payload));
       var f01Arr = Array.isArray(chunks) ? chunks : [chunks];
@@ -272,6 +281,12 @@ window.DFItemsExpertsPage = (function () {
       api.call(cfg.callbacks.toggleExpert, {
         x01: String(expertId),
         x02: targetYn
+      }, onSuccess, onError);
+    },
+
+    deleteExpert: function (expertId, onSuccess, onError) {
+      api.call(cfg.callbacks.deleteExpert || "DELETE_ITEM_EXPERT", {
+        x01: String(expertId)
       }, onSuccess, onError);
     },
 
@@ -288,6 +303,7 @@ window.DFItemsExpertsPage = (function () {
   // State Refresh & LOV Synchronization
   // ---------------------------------------------------------------------------
   function applyServerData(data, preferItemId) {
+    if (data.is_super_admin !== undefined) state.isSuperAdmin = !!data.is_super_admin;
     if (data.kpis) state.kpis = data.kpis;
     if (Array.isArray(data.items)) state.items = data.items;
     if (Array.isArray(data.experts)) state.experts = data.experts;
@@ -414,7 +430,7 @@ window.DFItemsExpertsPage = (function () {
           var exList = getExpertsForItem(it.item_id);
           var matchedEx = false;
           for (var j = 0; j < exList.length; j++) {
-            var exHay = (exList[j].emp_id + " " + exList[j].employee_name + " " + exList[j].scope_summary).toLowerCase();
+            var exHay = (exList[j].emp_id + " " + (exList[j].emp_code || "") + " " + exList[j].employee_name + " " + exList[j].scope_summary).toLowerCase();
             if (exHay.indexOf(q) !== -1) {
               matchedEx = true;
               break;
@@ -507,6 +523,12 @@ window.DFItemsExpertsPage = (function () {
       ? '<button type="button" class="ie-btn ie-btn-sm ie-btn-danger-soft" data-act="toggle-item" data-id="' + esc(it.item_id) + '" data-target="N"><span class="fa fa-ban"></span> Deactivate</button>'
       : '<button type="button" class="ie-btn ie-btn-sm ie-btn-emerald-soft" data-act="toggle-item" data-id="' + esc(it.item_id) + '" data-target="Y"><span class="fa fa-check"></span> Activate</button>';
 
+    var deleteItemBtn = state.isSuperAdmin
+      ? '<button type="button" class="ie-btn ie-btn-sm ie-btn-danger-soft" data-act="delete-item" data-id="' + esc(it.item_id) + '"' +
+          (it.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: linked experts, approval rules, or purchase transactions exist"') +
+        '><span class="fa fa-trash-o"></span> Delete</button>'
+      : "";
+
     var heroHtml =
       '<div class="ie-detail-hero">' +
       '  <div>' +
@@ -528,6 +550,7 @@ window.DFItemsExpertsPage = (function () {
       '  <div class="ie-btn-group">' +
       '    <button type="button" class="ie-btn ie-btn-sm" data-act="edit-item" data-id="' + esc(it.item_id) + '"><span class="fa fa-pencil"></span> Edit Item</button>' +
            toggleItemBtn +
+           deleteItemBtn +
       '    <button type="button" class="ie-btn ie-btn-sm ie-btn-indigo" data-act="add-expert-for-item" data-id="' + esc(it.item_id) + '"><span class="fa fa-user-plus"></span> Add Expert</button>' +
       "  </div>" +
       "</div>";
@@ -594,15 +617,21 @@ window.DFItemsExpertsPage = (function () {
       ? '<button type="button" class="ie-btn ie-btn-xs ie-btn-danger-soft" data-act="toggle-expert" data-id="' + esc(ex.item_expert_id) + '" data-target="N"><span class="fa fa-ban"></span> Deactivate</button>'
       : '<button type="button" class="ie-btn ie-btn-xs ie-btn-emerald-soft" data-act="toggle-expert" data-id="' + esc(ex.item_expert_id) + '" data-target="Y"><span class="fa fa-check"></span> Activate</button>';
 
+    var deleteExBtn = state.isSuperAdmin
+      ? '<button type="button" class="ie-btn ie-btn-xs ie-btn-danger-soft" data-act="delete-expert" data-id="' + esc(ex.item_expert_id) + '"' +
+          (ex.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: used in ' + esc(ex.tx_usage_count || 1) + ' route transaction(s)"') +
+        '><span class="fa fa-trash-o"></span> Delete</button>'
+      : "";
+
     return (
       '<div class="' + cardCls + '">' +
       '  <div class="ie-ex-top">' +
       '    <div class="ie-ex-person">' +
-      '      <div class="ie-avatar' + (ex.primary_yn === "N" ? " backup" : "") + '">' + esc(initials(ex.employee_name, ex.emp_id)) + "</div>" +
+      '      <div class="ie-avatar' + (ex.primary_yn === "N" ? " backup" : "") + '">' + esc(initials(ex.employee_name, ex.emp_code || ex.emp_id)) + "</div>" +
       '      <div>' +
       '        <div class="ie-ex-name">' +
       '          <span>' + esc(ex.employee_name) + "</span>" +
-      '          <span class="ie-item-code">' + esc(ex.emp_id) + "</span>" +
+      '          <span class="ie-item-code">' + esc(ex.emp_code || ex.emp_id) + "</span>" +
                  hrWarn + winnerTag +
       "        </div>" +
       '        <div class="ie-ex-sub">' +
@@ -630,6 +659,7 @@ window.DFItemsExpertsPage = (function () {
       '      <button type="button" class="ie-btn ie-btn-xs" data-act="clone-expert" data-id="' + esc(ex.item_expert_id) + '" title="Clone to another scope or employee"><span class="fa fa-copy"></span> Clone</button>' +
       '      <button type="button" class="ie-btn ie-btn-xs" data-act="edit-expert" data-id="' + esc(ex.item_expert_id) + '"><span class="fa fa-pencil"></span> Edit</button>' +
              toggleBtn +
+             deleteExBtn +
       "    </div>" +
       "  </div>" +
       "</div>"
@@ -650,6 +680,7 @@ window.DFItemsExpertsPage = (function () {
       if (q) {
         var hay = [
           ex.emp_id,
+          ex.emp_code,
           ex.employee_name,
           ex.email,
           ex.item_code,
@@ -687,6 +718,11 @@ window.DFItemsExpertsPage = (function () {
       var toggleBtn = ex.active_yn === "Y"
         ? '<button type="button" class="ie-btn ie-btn-xs ie-btn-danger-soft" data-act="toggle-expert" data-id="' + esc(ex.item_expert_id) + '" data-target="N">Deactivate</button>'
         : '<button type="button" class="ie-btn ie-btn-xs ie-btn-emerald-soft" data-act="toggle-expert" data-id="' + esc(ex.item_expert_id) + '" data-target="Y">Activate</button>';
+      var deleteDirBtn = state.isSuperAdmin
+        ? '<button type="button" class="ie-btn ie-btn-xs ie-btn-danger-soft" data-act="delete-expert" data-id="' + esc(ex.item_expert_id) + '"' +
+            (ex.can_delete_yn === "Y" ? "" : ' disabled title="Cannot delete: used in ' + esc(ex.tx_usage_count || 1) + ' route transaction(s)"') +
+          '>Delete</button>'
+        : "";
 
       body.push(
         '<tr class="' + (isWinner ? "sim-winner" : "") + '">' +
@@ -696,7 +732,7 @@ window.DFItemsExpertsPage = (function () {
         "  </td>" +
         "  <td>" +
         '    <div style="font-weight:700;">' + esc(ex.employee_name) + "</div>" +
-        '    <div class="ie-help">' + esc(ex.emp_id) +
+        '    <div class="ie-help">' + esc(ex.emp_code || ex.emp_id) +
              (ex.designation_name ? " &middot; " + esc(ex.designation_name) : "") +
              (ex.emp_department_name ? " (" + esc(ex.emp_department_name) + ")" : "") +
              (ex.emp_active_yn === "N" ? ' <span class="ie-badge ie-badge-expired">HR Inactive</span>' : "") +
@@ -716,6 +752,7 @@ window.DFItemsExpertsPage = (function () {
         '    <div class="ie-btn-group">' +
         '      <button type="button" class="ie-btn ie-btn-xs" data-act="edit-expert" data-id="' + esc(ex.item_expert_id) + '">Edit</button>' +
                toggleBtn +
+               deleteDirBtn +
         "    </div>" +
         "  </td>" +
         "</tr>"
@@ -796,7 +833,7 @@ window.DFItemsExpertsPage = (function () {
       chainHtml.push(
         '<span class="ie-sim-chip">' +
         "<strong>#" + (i + 1) + "</strong> " +
-        esc(m.employee_name) + " (" + esc(m.emp_id) + ") " +
+        esc(m.employee_name) + " (" + esc(m.emp_code || m.emp_id) + ") " +
         "[" + (m.primary_yn === "Y" ? "Primary" : "Backup") + ", Spec " + esc(m.scope_specificity) + "/3, P" + esc(m.priority_no) + "]" +
         "</span>"
       );
@@ -804,7 +841,7 @@ window.DFItemsExpertsPage = (function () {
 
     dom.simResult.className = "ie-sim-result ie-sim-win";
     dom.simResult.innerHTML =
-      '<div><span class="fa fa-check-circle"></span> <strong>Resolved Expert: ' + esc(win.employee_name) + " (" + esc(win.emp_id) + ")</strong> &mdash; " +
+      '<div><span class="fa fa-check-circle"></span> <strong>Resolved Expert: ' + esc(win.employee_name) + " (" + esc(win.emp_code || win.emp_id) + ")</strong> &mdash; " +
       (win.primary_yn === "Y" ? "Primary" : "Backup") + " | Scope: " + esc(win.scope_summary) + " (" + esc(win.scope_specificity) + "/3) | Priority: " + esc(win.priority_no) +
       "</div>" +
       (matches.length > 1 ? '<div class="ie-sim-chain">' + chainHtml.join("") + "</div>" : "");
@@ -988,11 +1025,11 @@ window.DFItemsExpertsPage = (function () {
 
   function setSelectedEmployee(empObj) {
     state.selectedEmployeeObj = empObj || null;
-    if (empObj && empObj.code) {
-      dom.fExEmpId.value = empObj.code;
+    if (empObj && empObj.id != null) {
+      dom.fExEmpId.value = String(empObj.id);
       dom.fExEmpSelected.innerHTML =
         '<div>' +
-        '  <div style="font-weight:700;font-size:13px;">' + esc(empObj.name || empObj.code) + ' <span class="ie-item-code">' + esc(empObj.code) + "</span></div>" +
+        '  <div style="font-weight:700;font-size:13px;">' + esc(empObj.name || empObj.code || empObj.id) + ' <span class="ie-item-code">' + esc(empObj.code || empObj.id) + "</span></div>" +
         '  <div class="ie-help">' +
              (empObj.designation_name ? esc(empObj.designation_name) + " | " : "") +
              (empObj.department_name ? esc(empObj.department_name) + " | " : "") +
@@ -1090,7 +1127,8 @@ window.DFItemsExpertsPage = (function () {
       dom.exDrawerSub.textContent = "Update employee, tier, priority, organizational scope, or effective dates.";
       dom.fExActive.checked = expertObj.active_yn === "Y";
       setSelectedEmployee({
-        code: expertObj.emp_id,
+        id: expertObj.emp_id,
+        code: expertObj.emp_code || expertObj.emp_id,
         name: expertObj.employee_name,
         designation_name: expertObj.designation_name,
         department_name: expertObj.emp_department_name,
@@ -1144,7 +1182,7 @@ window.DFItemsExpertsPage = (function () {
     clearAlert(dom.exDrawerAlert);
 
     var itemId = numOrNull(dom.fExItemId.value);
-    var empId = strOrNull(dom.fExEmpId.value);
+    var empId = numOrNull(dom.fExEmpId.value);
     var prio = numOrNull(dom.fExPriority.value);
     var effFrom = strOrNull(dom.fExEffFrom.value);
     var effTo = strOrNull(dom.fExEffTo.value);
@@ -1154,7 +1192,7 @@ window.DFItemsExpertsPage = (function () {
       dom.fExItemId.focus();
       return;
     }
-    if (!empId) {
+    if (empId === null) {
       showAlert(dom.exDrawerAlert, "err", "Please search and select an active Expert Employee.");
       dom.fExEmpSearch.focus();
       return;
@@ -1178,7 +1216,7 @@ window.DFItemsExpertsPage = (function () {
     var payload = {
       item_expert_id: state.editingExpertId,
       item_id: itemId,
-      emp_id: empId.toUpperCase(),
+      emp_id: empId,
       company_id: numOrNull(dom.fExCompanyId.value),
       company_code: strOrNull(dom.fExCompanyCode.value),
       unit_id: numOrNull(dom.fExUnitId.value),
@@ -1378,6 +1416,20 @@ window.DFItemsExpertsPage = (function () {
           });
           return;
         }
+        if (act === "delete-item") {
+          var delIt = findItemById(id);
+          apex.message.confirm('Permanently delete item "' + (delIt ? delIt.item_name : id) + '"? Allowed only when no experts, policies, or purchase transactions exist.', function (ok) {
+            if (!ok) return;
+            clearAlert(dom.pageAlert);
+            api.deleteItem(id, function (res) {
+              applyServerData(res, null);
+              showAlert(dom.pageAlert, "ok", res.message || "Item deleted.");
+            }, function (errMsg) {
+              showAlert(dom.pageAlert, "err", errMsg);
+            });
+          });
+          return;
+        }
         if (act === "add-expert-for-item") {
           openExpertDrawer(null, { item_id: id });
           return;
@@ -1409,6 +1461,20 @@ window.DFItemsExpertsPage = (function () {
             showAlert(dom.pageAlert, "ok", res.message || "Expert assignment updated.");
           }, function (errMsg) {
             showAlert(dom.pageAlert, "err", errMsg);
+          });
+          return;
+        }
+        if (act === "delete-expert") {
+          var delEx = findExpertById(id);
+          apex.message.confirm('Permanently delete expert assignment for "' + (delEx ? delEx.employee_name : id) + '"? Allowed only when no document route transactions used it.', function (ok) {
+            if (!ok) return;
+            clearAlert(dom.pageAlert);
+            api.deleteExpert(id, function (res) {
+              applyServerData(res, state.selectedItemId);
+              showAlert(dom.pageAlert, "ok", res.message || "Item expert deleted.");
+            }, function (errMsg) {
+              showAlert(dom.pageAlert, "err", errMsg);
+            });
           });
           return;
         }

@@ -10,6 +10,7 @@ declare
     l_current_count  number := 0;
     l_inactive_count number := 0;
     l_wf_count       number := 0;
+    l_is_super_admin boolean := (pkg_df_security.is_super_admin = 'Y');
     l_create_url     varchar2(4000);
     l_wf_url         varchar2(4000);
     l_steps_url      varchar2(4000);
@@ -185,7 +186,7 @@ begin
             sys.htp.p('  <div class="ap-ladder-strip">');
             l_step_idx := 0;
             for s in (
-                select step_no, step_name, actor_type, actor_id, approval_limit
+                select step_no, step_name, actor_type, actor_id, actor_emp_id, approval_limit
                   from df_approval_rule_step
                  where rule_id = r.rule_id
                    and active_yn = 'Y'
@@ -196,7 +197,9 @@ begin
                     sys.htp.p('    <span class="ap-ladder-arrow fa fa-arrow-right"></span>');
                 end if;
                 sys.htp.p('    <span class="ap-ladder-chip" title="' ||
-                          ha('Step ' || s.step_no || ': ' || pkg_df_approval_rule_api.fmt_actor_label(s.actor_type, s.actor_id)) || '">');
+                          ha('Step ' || s.step_no || ': ' || pkg_df_approval_rule_api.fmt_actor_label(
+                              s.actor_type,
+                              case when s.actor_type = 'EMPLOYEE' then coalesce(to_char(s.actor_emp_id), s.actor_id) else s.actor_id end)) || '">');
                 sys.htp.p('      <span>' || h(s.step_name) || '</span>');
                 sys.htp.p('      <span class="ap-chip-limit">' ||
                           case when s.approval_limit is null then 'Unlimited'
@@ -218,6 +221,11 @@ begin
                 sys.htp.p('      <button type="button" class="ap-btn ap-btn-sm ap-btn-danger-soft ap-js-toggle" data-id="' || r.rule_id || '" data-target="N" data-name="' || ha(r.rule_name) || '"><span class="fa fa-ban"></span> Deactivate</button>');
             else
                 sys.htp.p('      <button type="button" class="ap-btn ap-btn-sm ap-btn-emerald-soft ap-js-toggle" data-id="' || r.rule_id || '" data-target="Y" data-name="' || ha(r.rule_name) || '"><span class="fa fa-check"></span> Activate</button>');
+            end if;
+            if l_is_super_admin then
+                sys.htp.p('      <button type="button" class="ap-btn ap-btn-sm ap-btn-danger-soft ap-js-delete" data-id="' || r.rule_id || '" data-name="' || ha(r.rule_name) || '"' ||
+                          case when r.can_delete_yn = 'Y' then '' else ' disabled title="Cannot delete: ' || r.tx_usage_count || ' route transaction(s) reference this policy"' end ||
+                          '><span class="fa fa-trash-o"></span> Delete</button>');
             end if;
             sys.htp.p('    </div>');
             sys.htp.p('  </div>');
@@ -288,6 +296,11 @@ begin
                 sys.htp.p('        <button type="button" class="ap-btn ap-btn-sm ap-btn-danger-soft ap-js-toggle" data-id="' || r.rule_id || '" data-target="N" data-name="' || ha(r.rule_name) || '" title="Deactivate"><span class="fa fa-ban"></span></button>');
             else
                 sys.htp.p('        <button type="button" class="ap-btn ap-btn-sm ap-btn-emerald-soft ap-js-toggle" data-id="' || r.rule_id || '" data-target="Y" data-name="' || ha(r.rule_name) || '" title="Activate"><span class="fa fa-check"></span></button>');
+            end if;
+            if l_is_super_admin then
+                sys.htp.p('        <button type="button" class="ap-btn ap-btn-sm ap-btn-danger-soft ap-js-delete" data-id="' || r.rule_id || '" data-name="' || ha(r.rule_name) || '"' ||
+                          case when r.can_delete_yn = 'Y' then ' title="Delete"' else ' disabled title="Cannot delete: ' || r.tx_usage_count || ' route transaction(s) reference this policy"' end ||
+                          '><span class="fa fa-trash-o"></span></button>');
             end if;
             sys.htp.p('      </td>');
             sys.htp.p('    </tr>');

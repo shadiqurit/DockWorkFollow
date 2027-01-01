@@ -100,6 +100,15 @@ select dt.type_id,
            ) then 'MISSING_WORKFLOW'
            else 'READY'
        end readiness_status,
+       case
+           when exists (select 1 from df_document d where d.type_id = dt.type_id)
+             or exists (select 1 from df_workflow w where w.type_id = dt.type_id)
+             or exists (select 1 from df_number_format nf
+                         where nf.type_id = dt.type_id
+                           and (nvl(nf.last_number, 0) > 0 or nf.last_period is not null))
+           then 'N'
+           else 'Y'
+       end can_delete_yn,
        dt.created_by,
        dt.created_at
   from df_document_type dt;
@@ -155,7 +164,11 @@ select nf.number_format_id,
                                    end)
            then 1
            else nvl(nf.last_number, 0) + 1
-       end next_seq_number
+       end next_seq_number,
+       case
+           when nvl(nf.last_number, 0) > 0 or nf.last_period is not null then 'N'
+           else 'Y'
+       end can_delete_yn
   from df_number_format nf
   join df_document_type dt on dt.type_id = nf.type_id
   left join company co on co.id = nf.company_id
@@ -200,6 +213,11 @@ create or replace package pkg_df_document_type_api authid definer as
         p_target_yn in varchar2
     );
 
+    procedure delete_document_type(
+        p_type_id in number,
+        p_emp_id  in number default null
+    );
+
     -- Transactional Number Format operations
     procedure save_number_format_json(
         p_payload          in  clob,
@@ -209,6 +227,11 @@ create or replace package pkg_df_document_type_api authid definer as
     procedure toggle_number_format_active(
         p_number_format_id in number,
         p_target_yn        in varchar2
+    );
+
+    procedure delete_number_format(
+        p_number_format_id in number,
+        p_emp_id           in number default null
     );
 
     -- One-click creation of missing Global Default Template for a document type
@@ -500,6 +523,8 @@ create or replace package body pkg_df_document_type_api as
           into l_total_formats, l_active_formats, l_scoped_counters
           from v_df_number_format_admin;
 
+        apex_json.write('is_super_admin', pkg_df_security.is_super_admin = 'Y');
+
         apex_json.open_object('kpis');
         apex_json.write('total_types',     l_total_types);
         apex_json.write('active_types',    l_active_types);
@@ -554,6 +579,7 @@ create or replace package body pkg_df_document_type_api as
             apex_json.write('default_seq_width',      dt.default_seq_width);
             apex_json.write('sample_number',          l_sample_no);
             apex_json.write('readiness_status',       dt.readiness_status);
+            apex_json.write('can_delete_yn',          dt.can_delete_yn);
             apex_json.write('created_by',             dt.created_by);
             apex_json.write('created_at',             to_char(dt.created_at, 'DD-Mon-YYYY HH24:MI'));
             apex_json.close_object;
@@ -609,6 +635,7 @@ create or replace package body pkg_df_document_type_api as
             apex_json.write('current_period',    nf.current_period);
             apex_json.write('next_seq_number',   nf.next_seq_number);
             apex_json.write('sample_next_no',    l_sample_no);
+            apex_json.write('can_delete_yn',     nf.can_delete_yn);
             apex_json.close_object;
         end loop;
         apex_json.close_array;
@@ -893,6 +920,75 @@ create or replace package body pkg_df_document_type_api as
     end toggle_document_type_active;
 
     -- -------------------------------------------------------------------------
+    -- Super Admin Delete Document Type (Only When No Docs/Workflows/Issued Serials)
+    -- -------------------------------------------------------------------------
+    procedure delete_document_type(
+        p_type_id in number,
+        p_emp_id  in number default null
+    ) is
+        l_code        df_document_type.type_code%type;
+        l_doc_cnt     number;
+        l_wf_cnt      number;
+        l_used_nf_cnt number;
+        l_started     boolean := false;
+    begin
+        savepoint sp_df_del_doc_type;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete document types');
+        l_started := true;
+
+        begin
+            select type_code
+              into l_code
+              from df_document_type
+             where type_id = p_type_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20519, 'Document Type not found: ' || p_type_id);
+        end;
+
+        select count(*) into l_doc_cnt from df_document where type_id = p_type_id;
+        if l_doc_cnt > 0 then
+            raise_application_error(-20535,
+                'Cannot delete Document Type "' || l_code || '" because ' || l_doc_cnt ||
+                ' document transaction(s) exist. Deactivate it instead.');
+        end if;
+
+        select count(*) into l_wf_cnt from df_workflow where type_id = p_type_id;
+        if l_wf_cnt > 0 then
+            raise_application_error(-20536,
+                'Cannot delete Document Type "' || l_code || '" because ' || l_wf_cnt ||
+                ' workflow(s) reference it. Delete unused workflows first.');
+        end if;
+
+        select count(*)
+          into l_used_nf_cnt
+          from df_number_format
+         where type_id = p_type_id
+           and (nvl(last_number, 0) > 0 or last_period is not null);
+        if l_used_nf_cnt > 0 then
+            raise_application_error(-20537,
+                'Cannot delete Document Type "' || l_code || '" because document serial numbers have already been issued.');
+        end if;
+
+        delete from df_number_format
+         where type_id = p_type_id
+           and nvl(last_number, 0) = 0
+           and last_period is null;
+
+        delete from df_document_type where type_id = p_type_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_doc_type;
+            raise;
+    end delete_document_type;
+
+    -- -------------------------------------------------------------------------
     -- Transactional Save: Number Format (Global Template or Scoped Override)
     -- -------------------------------------------------------------------------
     procedure save_number_format_json(
@@ -1066,6 +1162,49 @@ create or replace package body pkg_df_document_type_api as
             rollback to sp_df_toggle_num_fmt;
             raise;
     end toggle_number_format_active;
+
+    -- -------------------------------------------------------------------------
+    -- Super Admin Delete Number Format (Only When Zero Serials Have Been Issued)
+    -- -------------------------------------------------------------------------
+    procedure delete_number_format(
+        p_number_format_id in number,
+        p_emp_id           in number default null
+    ) is
+        l_nf      df_number_format%rowtype;
+        l_started boolean := false;
+    begin
+        savepoint sp_df_del_num_fmt;
+        pkg_df_security.begin_super_admin_delete(p_emp_id, 'delete number formats');
+        l_started := true;
+
+        begin
+            select *
+              into l_nf
+              from df_number_format
+             where number_format_id = p_number_format_id
+               for update;
+        exception
+            when no_data_found then
+                raise_application_error(-20531, 'Number Format not found: ' || p_number_format_id);
+        end;
+
+        if nvl(l_nf.last_number, 0) > 0 or l_nf.last_period is not null then
+            raise_application_error(-20538,
+                'Cannot delete Number Format because serial numbers have already been issued (Last #' ||
+                nvl(l_nf.last_number, 0) || ', period ' || nvl(l_nf.last_period, '-') || '). Deactivate it instead.');
+        end if;
+
+        delete from df_number_format where number_format_id = p_number_format_id;
+
+        pkg_df_security.end_super_admin_delete;
+    exception
+        when others then
+            if l_started then
+                pkg_df_security.end_super_admin_delete;
+            end if;
+            rollback to sp_df_del_num_fmt;
+            raise;
+    end delete_number_format;
 
     -- -------------------------------------------------------------------------
     -- One-click provision of a Global Default Template for a Document Type

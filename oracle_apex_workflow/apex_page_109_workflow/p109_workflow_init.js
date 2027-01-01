@@ -13,6 +13,7 @@ DFWorkflowPage.init({
     get: "GET_WORKFLOW",
     save: "SAVE_WORKFLOW",
     toggle: "TOGGLE_WORKFLOW_ACTIVE",
-    newVersion: "CREATE_NEW_VERSION"
+    newVersion: "CREATE_NEW_VERSION",
+    deleteWorkflow: "DELETE_WORKFLOW"
   }
 });
