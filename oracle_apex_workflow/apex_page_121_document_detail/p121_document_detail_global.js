@@ -301,13 +301,7 @@ var DFDocumentDetailPage = (function () {
       html += "</div></section>";
     }
 
-    var atts = d.attachments || [];
-    if (atts.length) {
-      html += buildAttachmentsCardHtml(atts);
-    }
-
     $("dd-panel-details").innerHTML = html;
-    bindAttachmentButtons($("dd-panel-details"));
   }
 
   function renderRouteTab() {
