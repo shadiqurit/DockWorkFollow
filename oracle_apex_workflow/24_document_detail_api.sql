@@ -70,8 +70,11 @@ create or replace package pkg_df_document_detail_api authid definer as
 
     procedure do_acknowledge_distribution(p_distribution_id in number);
 
-    -- Secure attachment download
-    procedure download_attachment(p_attachment_id in number);
+    -- Secure attachment download / inline preview
+    procedure download_attachment(
+        p_attachment_id in number,
+        p_inline_yn     in varchar2 default 'N'
+    );
 end pkg_df_document_detail_api;
 /
 
@@ -702,12 +705,18 @@ create or replace package body pkg_df_document_detail_api as
     end do_acknowledge_distribution;
 
     -- -------------------------------------------------------------------------
-    -- Secure Attachment Download
+    -- Secure Attachment Download / Inline Preview
     -- -------------------------------------------------------------------------
-    procedure download_attachment(p_attachment_id in number) is
+    procedure download_attachment(
+        p_attachment_id in number,
+        p_inline_yn     in varchar2 default 'N'
+    ) is
         l_emp_id number := current_emp_required;
         l_att    df_document_attachment%rowtype;
         l_len    number;
+        l_mime   varchar2(255);
+        l_ext    varchar2(30);
+        l_disp   varchar2(20);
     begin
         select *
           into l_att
@@ -716,10 +725,34 @@ create or replace package body pkg_df_document_detail_api as
 
         assert_can_view(l_att.document_id, l_emp_id);
 
-        l_len := dbms_lob.getlength(l_att.file_blob);
-        sys.owa_util.mime_header(nvl(l_att.mime_type, 'application/octet-stream'), false);
+        l_mime := trim(l_att.mime_type);
+        if l_mime is null or lower(l_mime) = 'application/octet-stream' then
+            l_ext := lower(regexp_substr(l_att.file_name, '\.([^.]+)$', 1, 1, null, 1));
+            l_mime := case l_ext
+                when 'pdf'  then 'application/pdf'
+                when 'png'  then 'image/png'
+                when 'jpg'  then 'image/jpeg'
+                when 'jpeg' then 'image/jpeg'
+                when 'gif'  then 'image/gif'
+                when 'webp' then 'image/webp'
+                when 'bmp'  then 'image/bmp'
+                when 'svg'  then 'image/svg+xml'
+                when 'txt'  then 'text/plain'
+                when 'csv'  then 'text/csv'
+                when 'json' then 'application/json'
+                when 'xml'  then 'application/xml'
+                when 'html' then 'text/html'
+                when 'htm'  then 'text/html'
+                else nvl(l_mime, 'application/octet-stream')
+            end;
+        end if;
+
+        l_disp := case when upper(nvl(trim(p_inline_yn), 'N')) = 'Y' then 'inline' else 'attachment' end;
+        l_len  := dbms_lob.getlength(l_att.file_blob);
+
+        sys.owa_util.mime_header(l_mime, false);
         sys.htp.p('Content-Length: ' || l_len);
-        sys.htp.p('Content-Disposition: attachment; filename="' || replace(l_att.file_name, '"', '') || '"');
+        sys.htp.p('Content-Disposition: ' || l_disp || '; filename="' || replace(l_att.file_name, '"', '') || '"');
         sys.owa_util.http_header_close;
         sys.wpg_docload.download_file(l_att.file_blob);
         apex_application.stop_apex_engine;

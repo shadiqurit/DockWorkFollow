@@ -227,8 +227,11 @@ end;
 
 -- -----------------------------------------------------------------------------
 -- 9. Ajax Callback Name: DOWNLOAD_ATTACHMENT
---    x01 = attachment_id
+--    x01 = attachment_id, x02 = inline_yn ('Y' for inline preview, default 'N')
 -- -----------------------------------------------------------------------------
 begin
-    pkg_df_document_detail_api.download_attachment(to_number(apex_application.g_x01));
+    pkg_df_document_detail_api.download_attachment(
+        p_attachment_id => to_number(apex_application.g_x01),
+        p_inline_yn     => nvl(trim(apex_application.g_x02), 'N')
+    );
 end;

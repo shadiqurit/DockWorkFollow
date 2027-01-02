@@ -325,6 +325,13 @@ create or replace package body pkg_df_tracking_api as
                         p_session     => l_sess,
                         p_items       => 'P121_DOCUMENT_ID',
                         p_values      => to_char(r.document_id)));
+                apex_json.write('print_url',
+                    apex_page.get_url(
+                        p_application => l_app_id,
+                        p_page        => 150,
+                        p_session     => l_sess,
+                        p_items       => 'P150_DOCUMENT_ID',
+                        p_values      => to_char(r.document_id)));
                 if r.can_edit_yn = 'Y' then
                     apex_json.write('edit_url',
                         apex_page.get_url(
@@ -418,6 +425,13 @@ create or replace package body pkg_df_tracking_api as
                     p_page        => 121,
                     p_session     => l_sess,
                     p_items       => 'P121_DOCUMENT_ID',
+                    p_values      => to_char(l_row.document_id)));
+            apex_json.write('print_url',
+                apex_page.get_url(
+                    p_application => l_app_id,
+                    p_page        => 150,
+                    p_session     => l_sess,
+                    p_items       => 'P150_DOCUMENT_ID',
                     p_values      => to_char(l_row.document_id)));
             if l_row.can_edit_yn = 'Y' then
                 apex_json.write('edit_url',
@@ -605,6 +619,13 @@ create or replace package body pkg_df_tracking_api as
                     p_page        => 121,
                     p_session     => l_sess,
                     p_items       => 'P121_DOCUMENT_ID',
+                    p_values      => '__DOC_ID__'));
+            apex_json.write('p150_print_tpl',
+                apex_page.get_url(
+                    p_application => l_app_id,
+                    p_page        => 150,
+                    p_session     => l_sess,
+                    p_items       => 'P150_DOCUMENT_ID',
                     p_values      => '__DOC_ID__'));
         end if;
         apex_json.close_object;

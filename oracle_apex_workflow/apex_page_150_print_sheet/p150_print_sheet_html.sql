@@ -43,7 +43,6 @@ begin
     sys.htp.p('  </div>');
     sys.htp.p('  <div class="pr-row">');
     sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-meta"> Extended Meta</label>');
-    sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-att" checked> Attachments</label>');
     sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-sig"> Signature Cards</label>');
     sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-log" checked> Action Table</label>');
     sys.htp.p('    <label class="pr-chk"><input type="checkbox" id="pr-opt-break"> Action on New Page</label>');

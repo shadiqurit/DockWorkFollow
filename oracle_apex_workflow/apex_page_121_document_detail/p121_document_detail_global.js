@@ -301,7 +301,13 @@ var DFDocumentDetailPage = (function () {
       html += "</div></section>";
     }
 
+    var atts = d.attachments || [];
+    if (atts.length) {
+      html += buildAttachmentsCardHtml(atts);
+    }
+
     $("dd-panel-details").innerHTML = html;
+    bindAttachmentButtons($("dd-panel-details"));
   }
 
   function renderRouteTab() {
@@ -356,32 +362,117 @@ var DFDocumentDetailPage = (function () {
     $("dd-panel-timeline").innerHTML = html;
   }
 
+  function attachmentUrl(attId, inlineYn) {
+    return apex.server.url({
+      p_request: "APPLICATION_PROCESS=" + S.cfg.callbacks.downloadAttachment,
+      x01: attId,
+      x02: inlineYn ? "Y" : "N"
+    });
+  }
+
+  function classifyAttachmentPreview(att) {
+    var mime = String((att && att.mime_type) || "").toLowerCase();
+    var name = String((att && att.file_name) || "").toLowerCase();
+    var extMatch = name.match(/\.([a-z0-9]+)$/);
+    var ext = extMatch ? extMatch[1] : "";
+
+    if (mime.indexOf("image/") === 0 || /^(png|jpe?g|gif|webp|bmp|svg)$/.test(ext)) {
+      return "image";
+    }
+    if (mime === "application/pdf" || ext === "pdf") {
+      return "pdf";
+    }
+    if (mime.indexOf("text/") === 0 || mime === "application/json" || mime === "application/xml" || /^(txt|csv|log|json|xml|html?)$/.test(ext)) {
+      return "text";
+    }
+    return "unsupported";
+  }
+
+  function buildAttachmentsCardHtml(atts) {
+    return '<section class="dd-card"><div class="dd-card-hd"><strong><span class="fa fa-paperclip" style="color:var(--pr);"></span> Supporting Attachments (' + atts.length + ')</strong><span class="dd-help">Preview or download files</span></div><div class="dd-card-bd"><div class="dd-tbl-wrap"><table class="dd-tbl">' +
+      '<thead><tr><th>File Name</th><th>Type</th><th>Version</th><th>Size</th><th>Uploaded</th><th style="text-align:right;">Actions</th></tr></thead><tbody>' +
+      atts.map(function (a) {
+        return "<tr><td><strong>" + esc(a.file_name) + "</strong></td>" +
+          '<td><span class="dd-b dd-b-mu">' + esc(a.attachment_type || "-") + "</span></td>" +
+          "<td>v" + esc(a.version_no) + "</td>" +
+          '<td class="dd-mono">' + esc(fmtBytes(a.file_size)) + "</td>" +
+          '<td class="dd-help">' + esc(a.uploaded_by) + " &middot; " + esc(a.uploaded_at) + "</td>" +
+          '<td style="text-align:right;white-space:nowrap;">' +
+            '<button type="button" class="dd-btn dd-btn-xs dd-prev-att" data-att="' + esc(a.attachment_id) + '"><span class="fa fa-eye"></span> Preview</button> ' +
+            '<button type="button" class="dd-btn dd-btn-xs dd-btn-pr dd-dl-att" data-att="' + esc(a.attachment_id) + '"><span class="fa fa-download"></span> Download</button>' +
+          "</td></tr>";
+      }).join("") +
+    "</tbody></table></div></div></section>";
+  }
+
+  function bindAttachmentButtons(container) {
+    if (!container) return;
+    container.querySelectorAll(".dd-prev-att").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        openAttachmentPreviewModal(this.getAttribute("data-att"));
+      });
+    });
+    container.querySelectorAll(".dd-dl-att").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = this.getAttribute("data-att");
+        window.location.href = attachmentUrl(id, false);
+      });
+    });
+  }
+
+  function openAttachmentPreviewModal(attId) {
+    var atts = (S.doc && S.doc.attachments) || [];
+    var att = null;
+    for (var i = 0; i < atts.length; i++) {
+      if (String(atts[i].attachment_id) === String(attId)) { att = atts[i]; break; }
+    }
+    if (!att) return;
+
+    var inlineUrl = attachmentUrl(att.attachment_id, true);
+    var dlUrl = attachmentUrl(att.attachment_id, false);
+    var kind = classifyAttachmentPreview(att);
+
+    if (!$("dd-prev-modal")) {
+      window.open(inlineUrl, "_blank");
+      return;
+    }
+
+    $("dd-pm-title").textContent = att.file_name || "Attachment Preview";
+    $("dd-pm-meta").textContent = [
+      att.attachment_type || "File",
+      "v" + att.version_no,
+      fmtBytes(att.file_size),
+      att.uploaded_by ? "Uploaded by " + att.uploaded_by : ""
+    ].filter(Boolean).join(" · ");
+
+    $("dd-pm-newtab").setAttribute("href", inlineUrl);
+    $("dd-pm-dl").setAttribute("href", dlUrl);
+
+    var body = $("dd-pm-body");
+    if (kind === "image") {
+      body.innerHTML = '<img class="dd-prev-img" src="' + esc(inlineUrl) + '" alt="' + esc(att.file_name) + '">';
+    } else if (kind === "pdf" || kind === "text") {
+      body.innerHTML = '<iframe class="dd-prev-frame" src="' + esc(inlineUrl) + '" title="' + esc(att.file_name) + '"></iframe>';
+    } else {
+      body.innerHTML = '<div class="dd-prev-fallback">' +
+        '<div style="font-size:32px;color:var(--mu);margin-bottom:8px;"><span class="fa fa-file-o"></span></div>' +
+        '<div style="font-weight:700;font-size:14px;margin-bottom:4px;">' + esc(att.file_name) + "</div>" +
+        '<div class="dd-help" style="margin-bottom:14px;">In-browser preview is not available for this file format (' + esc(att.mime_type || "binary file") + '). You can download it to view locally.</div>' +
+        '<a href="' + esc(dlUrl) + '" class="dd-btn dd-btn-pr"><span class="fa fa-download"></span> Download File</a>' +
+      "</div>";
+    }
+
+    openModal("dd-prev-modal");
+  }
+
   function renderAttachmentsTab() {
     var atts = (S.doc && S.doc.attachments) || [];
     if (!atts.length) {
       $("dd-panel-attachments").innerHTML = '<section class="dd-card"><div class="dd-empty">No attachments uploaded for this document.</div></section>';
       return;
     }
-    var html = '<section class="dd-card"><div class="dd-card-hd"><strong>Supporting Attachments</strong></div><div class="dd-card-bd"><div class="dd-tbl-wrap"><table class="dd-tbl">' +
-      '<thead><tr><th>File Name</th><th>Type</th><th>Version</th><th>Size</th><th>Uploaded</th><th style="text-align:right;">Download</th></tr></thead><tbody>' +
-      atts.map(function (a) {
-        return "<tr><td><strong>" + esc(a.file_name) + "</strong></td>" +
-          '<td><span class="dd-b dd-b-mu">' + esc(a.attachment_type) + "</span></td>" +
-          "<td>v" + esc(a.version_no) + "</td>" +
-          '<td class="dd-mono">' + esc(fmtBytes(a.file_size)) + "</td>" +
-          '<td class="dd-help">' + esc(a.uploaded_by) + " &middot; " + esc(a.uploaded_at) + "</td>" +
-          '<td style="text-align:right;"><button type="button" class="dd-btn dd-btn-xs dd-btn-pr dd-dl-att" data-att="' + esc(a.attachment_id) + '"><span class="fa fa-download"></span> Download</button></td></tr>';
-      }).join("") +
-    "</tbody></table></div></div></section>";
-    $("dd-panel-attachments").innerHTML = html;
-
-    $("dd-panel-attachments").querySelectorAll(".dd-dl-att").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var id = this.getAttribute("data-att");
-        var url = apex.server.url({ p_request: "APPLICATION_PROCESS=" + S.cfg.callbacks.downloadAttachment, x01: id });
-        window.location.href = url;
-      });
-    });
+    $("dd-panel-attachments").innerHTML = buildAttachmentsCardHtml(atts);
+    bindAttachmentButtons($("dd-panel-attachments"));
   }
 
   function renderVersionsTab() {
@@ -552,10 +643,11 @@ var DFDocumentDetailPage = (function () {
   // ---------------------------------------------------------------------------
   function closeModals() {
     $("dd-bdp").classList.remove("open");
-    ["dd-act-modal", "dd-ret-modal", "dd-rev-modal", "dd-crev-modal"].forEach(function (id) {
+    ["dd-act-modal", "dd-ret-modal", "dd-rev-modal", "dd-crev-modal", "dd-prev-modal"].forEach(function (id) {
       var m = $(id);
       if (m) { m.classList.remove("open"); m.setAttribute("aria-hidden", "true"); }
     });
+    if ($("dd-pm-body")) $("dd-pm-body").innerHTML = "";
   }
 
   function openModal(id) {

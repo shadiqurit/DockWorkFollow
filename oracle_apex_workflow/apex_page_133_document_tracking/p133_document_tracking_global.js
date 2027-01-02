@@ -114,6 +114,14 @@ var DFDocumentTrackingPage = (function () {
     return "#";
   }
 
+  function urlForPrint(doc) {
+    if (doc && doc.print_url) return doc.print_url;
+    if (doc && doc.document_id && S.urls && S.urls.p150_print_tpl) {
+      return S.urls.p150_print_tpl.replace("__DOC_ID__", encodeURIComponent(String(doc.document_id)));
+    }
+    return "#";
+  }
+
   // ---------------------------------------------------------------------------
   // Render KPIs & Table
   // ---------------------------------------------------------------------------
@@ -196,6 +204,7 @@ var DFDocumentTrackingPage = (function () {
       } else {
         actions += ' <a class="tr-btn tr-btn-xs tr-act-link" href="' + esc(urlForDetail(d)) + '"><span class="fa fa-external-link"></span> Open</a>';
       }
+      actions += ' <a class="tr-btn tr-btn-xs tr-act-link" href="' + esc(urlForPrint(d)) + '" target="_blank" rel="noopener" title="Print Document"><span class="fa fa-print"></span> Print</a>';
 
       return '<tr class="' + rowCls + '" data-id="' + esc(d.document_id) + '">' +
         "<td>" +
@@ -311,6 +320,7 @@ var DFDocumentTrackingPage = (function () {
 
     // Footer actions
     var ft = '<button type="button" class="tr-btn" id="tr-ft-close">Close</button>';
+    ft += '<a class="tr-btn" href="' + esc(urlForPrint(d)) + '" target="_blank" rel="noopener"><span class="fa fa-print"></span> Print</a>';
     if (d.can_edit_yn === "Y") {
       ft += '<a class="tr-btn tr-btn-pr" href="' + esc(urlForEdit(d)) + '"><span class="fa fa-pencil"></span> ' +
         (d.current_status === "RETURNED" ? "Revise & Resubmit" : "Edit Draft") + "</a>";

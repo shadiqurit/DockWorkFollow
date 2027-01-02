@@ -151,7 +151,6 @@ var DFPrintSheetPage = (function () {
 
     var styleMode = $("pr-style-sel") ? $("pr-style-sel").value : "modern";
     var showMeta  = $("pr-opt-meta") ? $("pr-opt-meta").checked : false;
-    var showAtt   = $("pr-opt-att") ? $("pr-opt-att").checked : true;
     var showSig   = $("pr-opt-sig") ? $("pr-opt-sig").checked : false;
     var showLog   = $("pr-opt-log") ? $("pr-opt-log").checked : true;
     var actBreak  = $("pr-opt-break") ? $("pr-opt-break").checked : false;
@@ -234,20 +233,6 @@ var DFPrintSheetPage = (function () {
           }).join("") +
         "</tbody></table>";
       }
-    }
-
-    // Supporting Annexures (Attachments Index)
-    var atts = d.attachments || [];
-    if (showAtt && atts.length) {
-      bodyHtml += '<div class="pr-sec-title"><span>Supporting Attachments</span><span class="pr-sec-sub">' + atts.length + " file(s)</span></div>";
-      bodyHtml += '<table class="pr-tbl"><thead><tr><th style="width:6%;">#</th><th>File Name</th><th style="width:16%;">Category</th><th style="width:10%;">Size</th><th style="width:26%;">Uploaded By</th></tr></thead><tbody>' +
-        atts.map(function (a, i) {
-          return "<tr><td>" + (i + 1) + "</td><td><strong>" + esc(a.file_name) + "</strong></td>" +
-            "<td>" + esc(a.attachment_type || "-") + "</td>" +
-            '<td class="pr-mono">' + esc(fmtBytes(a.file_size)) + "</td>" +
-            "<td>" + esc(a.uploaded_by || "-") + (a.uploaded_at ? " (" + esc(a.uploaded_at) + ")" : "") + "</td></tr>";
-        }).join("") +
-      "</tbody></table>";
     }
 
     // Action Taken By Table (Matches PDF 4-column structure: Name | Designation | Remarks | Action)
@@ -533,7 +518,7 @@ var DFPrintSheetPage = (function () {
     renderSheet();
 
     $("pr-btn-print").addEventListener("click", printSheetOnly);
-    ["pr-style-sel", "pr-opt-meta", "pr-opt-att", "pr-opt-sig", "pr-opt-log", "pr-opt-break", "pr-opt-compact"].forEach(function (id) {
+    ["pr-style-sel", "pr-opt-meta", "pr-opt-sig", "pr-opt-log", "pr-opt-break", "pr-opt-compact"].forEach(function (id) {
       var ctrl = $(id);
       if (ctrl) ctrl.addEventListener("change", renderSheet);
     });

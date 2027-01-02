@@ -179,5 +179,24 @@ begin
     sys.htp.p('  </div>');
     sys.htp.p('</div>');
 
+    -- Modal 5: Attachment Preview
+    sys.htp.p('<div id="dd-prev-modal" class="dd-modal dd-no-print" aria-hidden="true">');
+    sys.htp.p('  <div class="dd-modal-box dd-modal-xl">');
+    sys.htp.p('    <div class="dd-modal-hd">');
+    sys.htp.p('      <div style="min-width:0;flex:1;">');
+    sys.htp.p('        <strong id="dd-pm-title" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Attachment Preview</strong>');
+    sys.htp.p('        <div id="dd-pm-meta" class="dd-help"></div>');
+    sys.htp.p('      </div>');
+    sys.htp.p('      <button type="button" class="dd-btn dd-btn-xs dd-btn-gh dd-m-close"><span class="fa fa-times"></span></button>');
+    sys.htp.p('    </div>');
+    sys.htp.p('    <div id="dd-pm-body" class="dd-modal-bd dd-prev-bd"></div>');
+    sys.htp.p('    <div class="dd-modal-ft">');
+    sys.htp.p('      <a id="dd-pm-newtab" href="#" target="_blank" rel="noopener" class="dd-btn"><span class="fa fa-external-link"></span> Open in New Tab</a>');
+    sys.htp.p('      <a id="dd-pm-dl" href="#" class="dd-btn dd-btn-pr"><span class="fa fa-download"></span> Download</a>');
+    sys.htp.p('      <button type="button" class="dd-btn dd-m-close">Close</button>');
+    sys.htp.p('    </div>');
+    sys.htp.p('  </div>');
+    sys.htp.p('</div>');
+
     sys.htp.p('</div>');
 end;
